@@ -42,8 +42,16 @@ namespace SPSave.Game
             int started = 0, missing = 0, failed = 0;
             // Bosses first, as the game spawns them before their followers.
             var pitSpawns = 0;
+            var btrGunners = 0;
             foreach (var saved in bots.OrderByDescending(b => b.Boss))
             {
+                // Saves from 1.1.0 and earlier have the BTR gunner (RaidCapture.IsBtrGunner): it would stand on foot.
+                if (RaidCapture.IsBtrGunner(saved.Role))
+                {
+                    Plugin.Log.LogInfo($"BTR gunner {saved.ProfileId} in the save left out: the BTR doesn't come back.");
+                    btrGunners++;
+                    continue;
+                }
                 // Pit FireTeam squadmates and boss allies are spawned by Pit FireTeam itself (PitFireTeamCompat.PrepareResume).
                 if (PitFireTeamCompat.SpawnedByPit(state, saved.ProfileId))
                 {
@@ -81,7 +89,7 @@ namespace SPSave.Game
                     Plugin.Log.LogError($"Restoring bot {saved.ProfileId} ({saved.Role}) failed: {e}");
                 }
             }
-            return $"{started}/{bots.Count - pitSpawns} bots spawning" + (pitSpawns > 0 ? $" ({pitSpawns} more by Pit FireTeam)" : "") + (missing > 0 ? $", {missing} without a profile" : "") + (failed > 0 ? $", {failed} FAILED" : "");
+            return $"{started}/{bots.Count - pitSpawns - btrGunners} bots spawning" + (btrGunners > 0 ? " (BTR gunner left out)" : "") + (pitSpawns > 0 ? $" ({pitSpawns} more by Pit FireTeam)" : "") + (missing > 0 ? $", {missing} without a profile" : "") + (failed > 0 ? $", {failed} FAILED" : "");
         }
 
         private static BotsGroup GroupFor(BotSpawner spawner, BotOwner bot, BotZone zone, BotState saved,

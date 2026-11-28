@@ -29,7 +29,7 @@ namespace SPSave
 
         /// <summary>The GUID of the first 1.0.0 build; saves made with it list it among their plugins.</summary>
         public const string OldGuid = "com.joelhauser.spsave";
-        public const string Version = "1.1.0";
+        public const string Version = "1.1.1";
 
         internal static ManualLogSource Log;
         internal static ConfigEntry<float> CombatWindowSeconds;
@@ -67,6 +67,8 @@ namespace SPSave
             // Menus: SAVE & QUIT in the pause menu, the reconnect-mode main menu, menu fixes for other mods.
             new PauseMenuButtonPatch().Enable();
             new MainMenuPatch().Enable();
+            new BrokenItemsMovePatch().Enable();
+            new LockRefusalErrorPatch().Enable();
             new MenuPositionsPatch().Enable();
 
             // Resume: the saved profile, world, waves and bots go in while the raid loads.

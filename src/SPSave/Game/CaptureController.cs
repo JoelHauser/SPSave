@@ -38,6 +38,22 @@ namespace SPSave.Game
         /// </summary>
         internal static bool ScavRaid => Comfort.Common.Singleton<GameWorld>.Instance?.MainPlayer?.Side == EPlayerSide.Savage;
 
+        /// <summary>
+        /// The raid is still on and the player alive. A death or an extract calls Stop at once (Status Stopping) but
+        /// ends the raid seconds later (Killed: 5 s); Save &amp; Quit closes the game after 2 s, so a save then would
+        /// skip the death or extract on the server and lock a raid that is already over.
+        /// </summary>
+        internal static bool RaidRunning
+        {
+            get
+            {
+                var game = Comfort.Common.Singleton<AbstractGame>.Instance;
+                var player = Comfort.Common.Singleton<GameWorld>.Instance?.MainPlayer;
+                return game != null && game.Status == GameStatus.Started &&
+                       player?.HealthController != null && player.HealthController.IsAlive;
+            }
+        }
+
         private const string CombatText =
             "You are in combat. If you save now, this raid will end as Killed when you come back, and you will lose the " +
             "gear you took in. Save and quit anyway?";
@@ -66,24 +82,31 @@ namespace SPSave.Game
         }
 
         /// <summary>
-        /// One wait per autosave, not per-frame code: the coroutine sleeps for the whole interval. With autosave off it
-        /// only wakes every 30 s to see whether it was turned on.
+        /// Not per-frame code: the coroutine wakes every 30 s (or sooner, when the next autosave is due) and compares
+        /// the time since the last autosave with the F12 interval, so an interval changed mid-raid applies within 30 s
+        /// (1.1.0 slept a whole interval: lowering 60 to 5 still waited the hour). The interval counts from the raid
+        /// start, then from each autosave attempt.
         /// </summary>
         private IEnumerator AutoSaveLoop()
         {
+            var last = Time.realtimeSinceStartup;
             while (true)
             {
                 var minutes = Plugin.AutoSaveMinutes.Value;
                 if (minutes <= 0)
                 {
+                    last = Time.realtimeSinceStartup;
                     yield return new WaitForSecondsRealtime(IdleCheckSeconds);
                     continue;
                 }
-                yield return new WaitForSecondsRealtime(minutes * 60f);
-                if (Plugin.AutoSaveMinutes.Value > 0)
+                var dueIn = last + minutes * 60f - Time.realtimeSinceStartup;
+                if (dueIn > 0f)
                 {
-                    StartAutoSave();
+                    yield return new WaitForSecondsRealtime(Mathf.Min(dueIn, IdleCheckSeconds));
+                    continue;
                 }
+                last = Time.realtimeSinceStartup;
+                StartAutoSave();
             }
         }
 
@@ -99,8 +122,7 @@ namespace SPSave.Game
                 Plugin.Log.LogInfo($"Autosave skipped: a saved raid is still loading or ending ({phase}).");
                 return;
             }
-            var player = Comfort.Common.Singleton<GameWorld>.Instance?.MainPlayer;
-            if (player == null || player.HealthController == null || !player.HealthController.IsAlive)
+            if (!RaidRunning)
             {
                 return;
             }
@@ -461,6 +483,9 @@ namespace SPSave.Game
             }
             // The raid is over: whatever a resume left behind no longer applies.
             ResumeSession.Reset();
+            // Its weather too: the next raid sets its own while loading. Kept, a raid that never calls SetWeatherNodes
+            // would save (and a resume restore) this raid's weather; cleared, its capture reports "NODES MISSING".
+            WeatherNodesPatch.Last = null;
         }
 
         private void SaveAndQuit(bool combatConfirmed)
@@ -473,6 +498,13 @@ namespace SPSave.Game
             if (ResumeSession.Phase == ResumePhase.Finishing)
             {
                 NotificationManager.DisplayWarningNotification("SPSave: wait until the raid has loaded, then save.");
+                return;
+            }
+            // Checked again after the combat dialog: the player can die or extract while it is open.
+            if (!RaidRunning)
+            {
+                Plugin.Log.LogInfo("Save & Quit refused: the raid is ending (death or extract).");
+                NotificationManager.DisplayWarningNotification("SPSave: this raid is already ending, so it can't be saved.");
                 return;
             }
 

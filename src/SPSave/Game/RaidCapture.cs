@@ -127,6 +127,11 @@ namespace SPSave.Game
                 {
                     continue;
                 }
+                if (IsBtrGunner(bot.Profile?.Info?.Settings?.Role))
+                {
+                    report.SkippedBtrGunner = true;
+                    continue;
+                }
                 try
                 {
                     step.Restart();
@@ -279,6 +284,14 @@ namespace SPSave.Game
         {
             descriptor.Inventory?.OnJSONSerializing(default(System.Runtime.Serialization.StreamingContext));
         }
+
+        /// <summary>
+        /// The BTR's gunner rides in the BTR, which isn't saved (it doesn't come back), and its own position is the BTR's
+        /// off-map parking spot: a 1.1.0 resume put it on foot at the nearest navmesh point (Woods, 2026-11-16).
+        /// </summary>
+        internal static bool IsBtrGunner(WildSpawnType? role) => role == WildSpawnType.shooterBTR;
+
+        internal static bool IsBtrGunner(string role) => role == nameof(WildSpawnType.shooterBTR);
 
         internal static ProfileDescriptor Describe(Player player)
         {

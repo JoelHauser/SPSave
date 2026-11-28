@@ -4,15 +4,18 @@ SPT client mod plus a small server mod: save a PMC raid, quit, resume it later. 
 Joel's priorities: zero cost during normal play; verified APIs only (decompile with `ilspycmd`, never guess member
 names); never call anything release-ready before his in-game checks.
 
-## State (2026-11-16)
+## State (2026-11-28)
 
-- **1.1.0 is public** (GitHub release `v1.1.0`, MIT; Forge upload is Joel's; notes docs/RELEASE-NOTES-1.1.0.md).
+- **1.1.1 is public** (GitHub release `v1.1.1`, notes docs/RELEASE-NOTES-1.1.1.md): Forge issue #2 (reconnect menu
+  stuck on "Critical error"), no save after death/extract, F12 autosave interval applies within 30 s, BTR gunner
+  left out, weather cache cleared per raid. Released before any in-game run of those fixes (Joel's call).
+- **1.1.0** (GitHub release `v1.1.0`, MIT; Forge upload is Joel's; notes docs/RELEASE-NOTES-1.1.0.md).
   1.0.3 was a test build only, folded into 1.1.0: the Actually Found In Raid fix (issue #1), autosave (off by
   default) without the freeze, the Raid Review server crash fix, ABPS/SAIN found in their own assemblies. Joel
   released it before the remaining in-game checks below; they're still owed.
 - GUID for client and server: `com.mybutthasarash.spsave`. The very first 1.0.0 build used `com.joelhauser.spsave`
   (`Plugin.OldGuid`, ignored by the mod-list check). `c-server` is an old copy of `main`; work on `main`.
-- Installed in `H:\SPT4.1.X`: 1.1.0 client and server.
+- Installed in `H:\SPT4.1.X`: 1.1.1 client and server (= release).
 - Passed in game: Factory, Customs and Woods (save, RECONNECT, second save of a resumed raid, LEAVE → MIA, combat
   save → Killed), SAIN/ABPS/ORBIT bots, Pit FireTeam squadmate, Menu Overhaul menus; Raid Review across a server
   restart (Customs, Factory), BossNotifier list from the save. 2026-11-16 (Woods): AFR found-in-raid ammo through
@@ -24,6 +27,29 @@ names); never call anything release-ready before his in-game checks.
 
 ## Open work
 
+- **Reconnect menu stuck on "Critical error" (Forge issue #2, leef_63401; fixed in 1.1.1, unrun in game):**
+  `MainMenuShowOperation.Init` runs `MoveBrokenItemsToSortingTable` every menu load; an overlapping/out-of-bounds
+  item sends a Move item event, the lock refuses it, `InventoryErrorHandler` shows "Critical error" and its close runs
+  `AfterErrorHandler` → `Init` → same move: a loop. Fix in `Game/LockRefusalPatches.cs`: skip that move while
+  `/spsave/status` says locked (the first menu after the raid does it), and any other "SPSave:" refusal becomes a
+  warning notification (the queue is already Idle: `AbortQueue` runs before the event). leef's logs (Forge issue #2,
+  decrypted from codepaste): the refused `items/moving` comes right after `repeatalbeQuests/activityPeriods`, before
+  `/client/survey` (NewsHub.Init), so it is not the sorting-table move (that runs after) but almost certainly a
+  `QuestFail` for a timed quest that ran out while the save waited (`ConnectConditionQuestTime`, sent at once; leef
+  runs Halloween2026, whose operational tasks are six-hour sets; "Kept 4 expired repeatable quest sets"). The
+  backstop catches it; its notification now says a change "such as an expired quest" waits.
+- **1.1.1 code-review fixes (unrun in game):** `CaptureController.RaidRunning` (game `Started`,
+  player alive) gates SAVE & QUIT (button hidden, refused again after the combat dialog) and autosave starts. A death
+  or extract sets `Stopping` at once but ends the raid later (Killed: 5 s), and Save & Quit quit after 2 s, so a
+  dead player could be saved, skipping the death. `AutoSaveLoop` now wakes every ≤ 30 s and compares against the
+  last autosave, so an F12 interval change applies within 30 s (it used to sleep a whole interval).
+  `WeatherNodesPatch.Last` is cleared in `CaptureController.OnDestroy` (it was never cleared, so a raid that never
+  called `SetWeatherNodes` would have saved the last raid's weather; `LocalGame.vmethod_5` sets it on each load).
+- **BTR gunner left out (Joel: fix it, 2026-11-28; in 1.1.1, unrun in game):** `RaidCapture.IsBtrGunner`
+  skips `shooterBTR` at capture (report: "BTR gunner left out"); `BotRestore` also skips it in older saves.
+  Seen 2026-11-16 (Woods): its saved spot was the BTR's off-map parking (1000, -1033, 1001), and the resume put it
+  on foot at (581.9, -20.3, 353.8).
+
 - **1.1.0 checks still owed in game:** a crash in the middle of an autosave (pending file ignored, the one before
   resumes); crash then LEAVE (MIA, Raid Review shows it); death right after an autosave; SAVE & QUIT after (and
   during) an autosave, then RECONNECT at the SAVE & QUIT moment; Alt-F4 while an autosave runs; F12 interval change
@@ -33,9 +59,6 @@ names); never call anything release-ready before his in-game checks.
   `RaidState.FoundInRaidAmmo`; read-back, resume and Ready set them again; an ammo FIR difference only warns).
   AFR (RuKira, `com.rukiragaming.actuallyfir`) keeps the flag in a `ConditionalWeakTable` keyed by the live `Ammo`.
   Joel replies to CrossWrap.
-- **BTR gunner** (seen 2026-11-16, Woods): `shooterBTR` is saved as a living bot; its saved spot is the BTR's off-map
-  parking (1000, -1033, 1001), so the resume put it at (581.9, -20.3, 353.8) without a BTR. Fix: leave `shooterBTR`
-  out of the capture. Joel hasn't decided.
 - **Not yet seen in game:** Pit FireTeam recruits and boss allies; Interchange (power switch, Killa), Reserve (D2
   lever), Labs (keycard check at RECONNECT, no second keycard use), a big map (Streets, Lighthouse); the server's
   daily-quest freeze (`RepeatableQuestsFreezePatch`); zombies (`ZombieMidSessionPatch`; Joel won't test them).

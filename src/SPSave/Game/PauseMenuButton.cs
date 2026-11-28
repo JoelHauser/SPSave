@@ -28,6 +28,7 @@ namespace SPSave.Game
             try
             {
                 var show = minimized && CaptureController.Current != null && !CaptureController.Quitting && !CaptureController.ScavRaid &&
+                           CaptureController.RaidRunning &&
                            ResumeSession.Phase != ResumePhase.Finishing && ResumeSession.Phase != ResumePhase.Resolving;
                 var button = Find(__instance, create: show);
                 if (button != null)
