@@ -29,7 +29,7 @@ namespace SPSave
 
         /// <summary>The GUID of the first 1.0.0 build; saves made with it list it among their plugins.</summary>
         public const string OldGuid = "com.joelhauser.spsave";
-        public const string Version = "1.1.1";
+        public const string Version = "1.1.2";
 
         internal static ManualLogSource Log;
         internal static ConfigEntry<float> CombatWindowSeconds;
@@ -69,6 +69,8 @@ namespace SPSave
             new MainMenuPatch().Enable();
             new BrokenItemsMovePatch().Enable();
             new LockRefusalErrorPatch().Enable();
+            new AccessKeysCheckPatch().Enable();
+            new CarryLimitsCheckPatch().Enable();
             new MenuPositionsPatch().Enable();
 
             // Resume: the saved profile, world, waves and bots go in while the raid loads.

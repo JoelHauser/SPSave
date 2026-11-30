@@ -119,12 +119,12 @@ namespace SPSave.Game
             {
                 if (!mods.NeedsConfirmation)
                 {
-                    Start(app, manifest, null);
+                    Start(app, manifest, null, controller);
                     return;
                 }
                 ItemUiContext.Instance.ShowMessageWindow(string.Format(ModsChangedText, mods.Describe()),
-                    () => Start(app, manifest, null),
-                    () => Restore(controller),
+                    () => Start(app, manifest, null, controller),
+                    () => Cancelled(controller),
                     "CONFIRMATION".Localized());
             };
             controller.OnLeave += () => ConfirmLeave(app, manifest, controller, combat, otherBuild);
@@ -155,17 +155,25 @@ namespace SPSave.Game
                     }
                     else
                     {
-                        Start(app, manifest, ResolveOutcome.MissingInAction);
+                        Start(app, manifest, ResolveOutcome.MissingInAction, controller);
                     }
                 },
-                () => Restore(controller),
+                () => Cancelled(controller),
                 "CONFIRMATION".Localized());
         }
 
-        /// <summary>After a cancelled question: ReconnectionScreenController.Leave hid the task bar and turned the buttons off.</summary>
-        private static void Restore(ReconnectionScreen.ReconnectionScreenController controller)
+        private static void Cancelled(ReconnectionScreen.ReconnectionScreenController controller)
         {
             Plugin.Log.LogInfo("Question on the reconnect screen answered No: back to RECONNECT / LEAVE.");
+            Restore(controller);
+        }
+
+        /// <summary>
+        /// After a cancelled question or a start that failed: ReconnectionScreenController.Leave hid the task bar and
+        /// turned the buttons off.
+        /// </summary>
+        private static void Restore(ReconnectionScreen.ReconnectionScreenController controller)
+        {
             MonoBehaviourSingleton<PreloaderUI>.Instance.SetMenuTaskBarVisibility(visible: true);
             controller.Screen?.SetButtonsAvailability(available: true);
         }
@@ -204,7 +212,8 @@ namespace SPSave.Game
         /// settings, flushing the queue, OnReadyToStartMatching → LocalGameMatching, where the resume hooks in).
         /// Settings as SPT's LoadOfflineRaidScreenPatch fills them: waves and bots from the offline settings.
         /// </summary>
-        private static void Start(TarkovApplication app, Manifest manifest, ResolveOutcome? outcome)
+        private static void Start(TarkovApplication app, Manifest manifest, ResolveOutcome? outcome,
+            ReconnectionScreen.ReconnectionScreenController controller)
         {
             try
             {
@@ -236,22 +245,37 @@ namespace SPSave.Game
                 ResumeSession.Requested = outcome;
                 Plugin.Log.LogInfo($"Starting the saved raid on {manifest.Map} ({(outcome == null ? "resume" : "leave: " + outcome)}): " +
                                    $"mode {raid.RaidMode}/{offline?.RaidMode}, side {raid.Side}, time {raid.SelectedDateTime}.");
-                menu.method_27().ContinueWith(task =>
+                System.Threading.Tasks.Task ready;
+                ReadyChecks.Skip = true;
+                try
                 {
-                    if (task.IsFaulted)
+                    ready = menu.method_27();
+                }
+                finally
+                {
+                    ReadyChecks.Skip = false;
+                }
+                ready.ContinueWith(task =>
+                {
+                    // method_27 swallows its own errors and refusals; each one ends in method_28, which clears _isInited.
+                    if (task.IsFaulted || !menu._isInited)
                     {
-                        ResumeSession.Requested = null;
-                        Plugin.Log.LogError("Starting the saved raid failed: " + task.Exception);
-                        NotificationManager.DisplayWarningNotification("SPSave: the saved raid couldn't be started. See the BepInEx log.");
+                        StartFailed(controller, task.IsFaulted ? (object)task.Exception : "the game's Ready handler refused it.");
                     }
                 }, System.Threading.Tasks.TaskScheduler.FromCurrentSynchronizationContext());
             }
             catch (Exception e)
             {
-                ResumeSession.Requested = null;
-                Plugin.Log.LogError("Starting the saved raid failed: " + e);
-                NotificationManager.DisplayWarningNotification("SPSave: the saved raid couldn't be started. See the BepInEx log.");
+                StartFailed(controller, e);
             }
+        }
+
+        private static void StartFailed(ReconnectionScreen.ReconnectionScreenController controller, object why)
+        {
+            ResumeSession.Requested = null;
+            Plugin.Log.LogError("Starting the saved raid failed: " + why);
+            NotificationManager.DisplayWarningNotification("SPSave: the saved raid couldn't be started. See the BepInEx log.");
+            Restore(controller);
         }
 
         private static LocationSettings.Location Location(IEftSession session, string map)

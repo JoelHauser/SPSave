@@ -4,9 +4,11 @@ SPT client mod plus a small server mod: save a PMC raid, quit, resume it later. 
 Joel's priorities: zero cost during normal play; verified APIs only (decompile with `ilspycmd`, never guess member
 names); never call anything release-ready before his in-game checks.
 
-## State (2026-11-28)
+## State (2026-11-30)
 
-- **1.1.1 is public** (GitHub release `v1.1.1`, notes docs/RELEASE-NOTES-1.1.1.md): Forge issue #2 (reconnect menu
+- **1.1.2 is public** (GitHub release `v1.1.2`, notes docs/RELEASE-NOTES-1.1.2.md): Forge issue #3 (RECONNECT and
+  LEAVE refused after a transit). Released before any in-game run (Joel's call); Forge upload is Joel's.
+- **1.1.1** (GitHub release `v1.1.1`, notes docs/RELEASE-NOTES-1.1.1.md): Forge issue #2 (reconnect menu
   stuck on "Critical error"), no save after death/extract, F12 autosave interval applies within 30 s, BTR gunner
   left out, weather cache cleared per raid. Released before any in-game run of those fixes (Joel's call).
 - **1.1.0** (GitHub release `v1.1.0`, MIT; Forge upload is Joel's; notes docs/RELEASE-NOTES-1.1.0.md).
@@ -15,7 +17,7 @@ names); never call anything release-ready before his in-game checks.
   released it before the remaining in-game checks below; they're still owed.
 - GUID for client and server: `com.mybutthasarash.spsave`. The very first 1.0.0 build used `com.joelhauser.spsave`
   (`Plugin.OldGuid`, ignored by the mod-list check). `c-server` is an old copy of `main`; work on `main`.
-- Installed in `H:\SPT4.1.X`: 1.1.1 client and server (= release).
+- Installed in `H:\SPT4.1.X`: 1.1.2 client and server (= release).
 - Passed in game: Factory, Customs and Woods (save, RECONNECT, second save of a resumed raid, LEAVE → MIA, combat
   save → Killed), SAIN/ABPS/ORBIT bots, Pit FireTeam squadmate, Menu Overhaul menus; Raid Review across a server
   restart (Customs, Factory), BossNotifier list from the save. 2026-11-16 (Woods): AFR found-in-raid ammo through
@@ -26,6 +28,13 @@ names); never call anything release-ready before his in-game checks.
   reached: docs/HISTORY.md.
 
 ## Open work
+
+- **RECONNECT and LEAVE refused after a transit (Forge issue #3, L1monat54; fixed in 1.1.2, unrun
+  in game):** both use `method_27`, whose lobby checks (`method_54` access keys, `method_58` carry limits: many
+  keycards 5 in a raid, 1 in the lobby) look at the server's profile, which after a transit holds loot from the earlier
+  maps. `Game/ReadyChecksPatches.cs` skips them only for SPSave's own call; `SavedRaidMenu.StartFailed` turns the
+  reconnect buttons back on when the start is refused (LEAVE had left them off). To test: transit with two of one
+  limited keycard, SAVE & QUIT, relaunch, RECONNECT; again with LEAVE; a normal Ready must still refuse two.
 
 - **Reconnect menu stuck on "Critical error" (Forge issue #2, leef_63401; fixed in 1.1.1, unrun in game):**
   `MainMenuShowOperation.Init` runs `MoveBrokenItemsToSortingTable` every menu load; an overlapping/out-of-bounds
