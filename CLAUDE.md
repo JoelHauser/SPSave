@@ -9,11 +9,17 @@ names); never call anything release-ready before his in-game checks.
 This branch is for SPT 5.0 only (EFT 1.3.5, IL2CPP, BepInEx 6, .NET 10); 4.1 stays on `main`. Everything below this
 section was written for 4.1: behaviour and rules still hold, member names and "passed in game" do not.
 
-- **State: never run in game; on GitHub as branch `spt-5.0`, no release. Not installed: Joel wants it kept out of `H:\5PT` until he says so.** Checked offline: 51/51 tests, SPT's IL2CPP analyzer, jitcheck,
-  icallcheck, all 27 patch targets and arguments against the interop assemblies, none inlined or sharing a native body.
+- **Leaving off (2026-12-22):** the whole port is written and pushed to GitHub branch `spt-5.0` (87967af). Never run in
+  game, no release. **Not installed: Joel wants it kept out of `H:\5PT` until he says so.** `dist\` (not in git) has the
+  test zip. Next: when Joel says so, install it with the game and server closed, then the first in-game checks below.
+- Checked offline: 51/51 tests, SPT's IL2CPP analyzer, jitcheck, icallcheck, and all 27 patch targets and arguments
+  against the interop assemblies, none inlined or sharing a native body. Not covered: whether each step works in a raid.
+- Rerun those checks after any client change: `dotnet run -c Release --project tests\SPSave.Tests`, then `verify.sh` and
+  `targetcheck.cs` in `H:\SPTMods\_spt5-study\tools\modulepatch` (its README.txt says how) and `icallcheck.cs` in
+  `H:\SPTMods\SPTStudy\tools`.
+- 5.0 fixes stay on this branch; `main` (4.1) changes only when Joel asks. 5.0 releases are never marked Latest.
 - Build: `dotnet build src\SPSave -c Release -p:SPTPath=H:\5PT`; server `dotnet build src\SPSave.Server -c Release`;
-  zip with both: `dotnet build src\SPSave -c Release -p:SPTPath=H:\5PT -t:PackageRelease`. Install only with the game
-  and server closed.
+  zip with both: `dotnet build src\SPSave -c Release -p:SPTPath=H:\5PT -t:PackageRelease`.
 - **Left out, files kept but not compiled:** SAIN, ABPS, Pit FireTeam (client and server lock), Raid Review (both),
   BossNotifier, MenuPositionsPatch. No 5.0 versions existed to check against. Add each back when its mod is out.
 - **If any patch fails to apply, saving and resuming are off** and a waiting save is kept (`SavePatch.Failed`).
