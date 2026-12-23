@@ -1,12 +1,10 @@
 using System;
-using System.Linq;
 using System.Collections;
-using System.Reflection;
 using Comfort.Common;
 using EFT;
 using EFT.UI;
-using HarmonyLib;
 using SPSave.Core;
+using SPTushonka.Reflection.Il2Cpp;
 using UnityEngine;
 
 namespace SPSave.Game
@@ -21,10 +19,9 @@ namespace SPSave.Game
     /// MIA: Stop(MissingInAction), the call the raid timer makes when it runs out.
     /// Takes the place of ReadyController: the save is used up before the raid ends.
     /// </summary>
-    internal sealed class ResolveController : MonoBehaviour
+    public sealed class ResolveController : MonoBehaviour
     {
-        private static readonly AccessTools.FieldRef<BaseLocalGame<EftGamePlayerOwner>, DateTime> SessionStartTime =
-            AccessTools.FieldRefAccess<BaseLocalGame<EftGamePlayerOwner>, DateTime>("SessionStartTime");
+        public ResolveController(IntPtr ptr) : base(ptr) { }
 
         internal static void Attach(GameWorld world)
         {
@@ -34,10 +31,10 @@ namespace SPSave.Game
             }
         }
 
-        private void Start()
+        public void Start()
         {
             ResumeSession.Phase = ResumePhase.Resolving;
-            StartCoroutine(Run());
+            StartCoroutine(Run().ToIl2Cpp());
         }
 
         private IEnumerator Run()
@@ -52,7 +49,7 @@ namespace SPSave.Game
         private static void End()
         {
             var outcome = ResumeSession.Outcome;
-            var game = Singleton<AbstractGame>.Instance as BaseLocalGame<EftGamePlayerOwner>;
+            var game = Singleton<AbstractGame>.Instance?.TryCast<BaseLocalGame<EftGamePlayerOwner>>();
             var player = Singleton<GameWorld>.Instance?.MainPlayer;
             if (game == null || player == null || outcome == null)
             {
@@ -75,27 +72,11 @@ namespace SPSave.Game
                 Plugin.Log.LogError("Using up the save failed: " + e);
             }
 
-            // Pit FireTeam squadmates were not spawned for this ending (PitFireTeamCompat.PrepareResume): their outcome
-            // is the player's choice.
-            try
-            {
-                if (ResumeSession.State?.PitFollowers?.Any(f => f.Kind == PitFollowerState.Squadmate) == true)
-                {
-                    Plugin.Log.LogInfo(Plugin.PitTeammateFate.Value == TeammateFate.ShareYourFate
-                        ? PitFireTeamCompat.ReportSquadLost(ResumeSession.State, ResumeSession.Manifest?.ServerId)
-                        : "Pit FireTeam: squadmates come home safe (setting); their pre-raid state is kept.");
-                }
-            }
-            catch (Exception e)
-            {
-                Plugin.Log.LogError("Settling the Pit FireTeam squad failed: " + e);
-            }
-
             // playTime and the death panel's time count from SessionStartTime: include the time played before.
             var clock = ResumeSession.State?.Clock;
             if (clock != null)
             {
-                SessionStartTime(game) = DateTimeExtensions.Now - TimeSpan.FromSeconds(clock.PastSeconds);
+                game.SessionStartTime = (DateTimeExtensions.Now.ToManaged() - TimeSpan.FromSeconds(clock.PastSeconds)).ToIl2Cpp();
             }
 
             var map = ResumeSession.Manifest?.Map;
@@ -107,7 +88,7 @@ namespace SPSave.Game
             }
             else
             {
-                game.Stop(player.ProfileId, ExitStatus.MissingInAction, null);
+                game.Stop(player.ProfileId, ExitStatus.MissingInAction, null, 0f);
             }
         }
     }

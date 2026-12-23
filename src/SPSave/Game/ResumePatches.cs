@@ -2,13 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
-using System.Threading.Tasks;
 using Comfort.Common;
 using EFT;
 using EFT.Bots;
 using HarmonyLib;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using JsonType;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Il2Cpp;
+using SPTushonka.Reflection.Patching;
 
 namespace SPSave.Game
 {
@@ -20,9 +21,9 @@ namespace SPSave.Game
     /// Session.Profile.GetAllPrefabPaths(). Swapping later (LocalGameCreate, the first B1 build) left the saved gear's
     /// models unloaded: no weapon, a broken character.
     /// </summary>
-    internal sealed class LocalGameMatchingPatch : ModulePatch
+    internal sealed class LocalGameMatchingPatch : SavePatch
     {
-        protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(TarkovApplication), nameof(TarkovApplication.LocalGameMatching));
+        protected override MethodBase GetTargetMethod() => AccessTools.DeclaredMethod(typeof(TarkovApplication), nameof(TarkovApplication.LocalGameMatching));
 
         [PatchPrefix]
         private static void Prefix(TarkovApplication __instance, bool inTransition)
@@ -40,23 +41,39 @@ namespace SPSave.Game
     /// A restored corpse is spawned by GameWorld.SpawnLoot with reinitBody, so Corpse.InitBody loads a bundle for every
     /// entry of its customization. The Voice entry has no model ("Prefab" is a voice name), CustomizationSolver.GetBundle
     /// answers null, and ObjectsFactory.ConvertResourceInfo throws on it: one NullReferenceException per corpse
-    /// (2026-11-08, Woods: 5 corpses, 5 errors). A dying bot's corpse never takes this path. The parts that have a
-    /// model are already loaded (PrefabPathsPatch), so entries without a bundle are left out of the load.
+    /// (2026-11-08, Woods: 5 corpses, 5 errors). A dying bot's corpse never takes this path. InitBody gets a copy
+    /// without the entries that have no bundle (1.3.5 inlines LoadCustomizationResources, 4.1's target, into it).
     /// </summary>
-    internal sealed class CorpseCustomizationPatch : ModulePatch
+    internal sealed class CorpseCustomizationPatch : SavePatch
     {
         protected override MethodBase GetTargetMethod() =>
-            AccessTools.Method(typeof(EFT.Interactive.Corpse), nameof(EFT.Interactive.Corpse.LoadCustomizationResources));
+            AccessTools.DeclaredMethod(typeof(EFT.Interactive.Corpse), nameof(EFT.Interactive.Corpse.InitBody));
 
         [PatchPrefix]
-        private static void Prefix(ref List<string> customizationsData)
+        private static void Prefix(ref BodyCustomization customization)
         {
-            var solver = Singleton<CustomizationSolver>.Instance;
-            if (!ResumeSession.Active || solver == null || customizationsData == null)
+            if (!ResumeSession.Active || customization == null)
             {
                 return;
             }
-            customizationsData = customizationsData.Where(id => solver.GetBundle(id) != null).ToList();
+            try
+            {
+                var solver = Singleton<CustomizationSolver>.Instance;
+                if (solver == null)
+                {
+                    return;
+                }
+                var visible = new BodyCustomization();
+                foreach (var part in ResumeSession.PartsWithModel(customization, solver))
+                {
+                    visible[part.Part] = part.Id;
+                }
+                customization = visible;
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogError("Preparing a saved corpse's body failed: " + e);
+            }
         }
     }
 
@@ -64,16 +81,27 @@ namespace SPSave.Game
     /// Restored corpses need their heads and clothing loaded; in a normal raid that happened when the bot spawned.
     /// They join the player's preload (LocalGameMatching) while a resume is loading.
     /// </summary>
-    internal sealed class PrefabPathsPatch : ModulePatch
+    internal sealed class PrefabPathsPatch : SavePatch
     {
-        protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(Profile), nameof(Profile.GetAllPrefabPaths));
+        protected override MethodBase GetTargetMethod() => AccessTools.DeclaredMethod(typeof(Profile), nameof(Profile.GetAllPrefabPaths));
 
         [PatchPostfix]
-        private static void Postfix(Profile __instance, ref IEnumerable<ResourceKey> __result)
+        private static void Postfix(Profile __instance, ref Il2CppSystem.Collections.Generic.IEnumerable<ResourceKey> __result)
         {
-            if (ResumeSession.Loading && ReferenceEquals(__instance, ResumeSession.Profile))
+            if (!ResumeSession.Loading || !Il2CppHelpers.Same(__instance, ResumeSession.Profile))
             {
-                __result = __result.Concat(ResumeSession.CorpseBundles()).Concat(ResumeSession.BotBundles());
+                return;
+            }
+            try
+            {
+                var all = __result.ToManagedList();
+                all.AddRange(ResumeSession.CorpseBundles());
+                all.AddRange(ResumeSession.BotBundles());
+                __result = all.ToIl2CppList().Cast<Il2CppSystem.Collections.Generic.IEnumerable<ResourceKey>>();
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogError("Adding the saved corpses' and bots' models to the preload failed: " + e);
             }
         }
     }
@@ -84,9 +112,9 @@ namespace SPSave.Game
     /// survives. A save waiting to be resumed belongs to an earlier raid and has a different serverId, so leaving a
     /// resumed raid before taking control keeps it.
     /// </summary>
-    internal sealed class RaidEndPatch : ModulePatch
+    internal sealed class RaidEndPatch : SavePatch
     {
-        protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(LocalGame), nameof(LocalGame.Stop));
+        protected override MethodBase GetTargetMethod() => AccessTools.DeclaredMethod(typeof(LocalGame), nameof(LocalGame.Stop));
 
         [PatchPrefix]
         private static void Prefix(LocalGame __instance, ExitStatus exitStatus)
@@ -100,7 +128,7 @@ namespace SPSave.Game
             }
             try
             {
-                var serverId = RaidCapture.RaidSettings(__instance)?.serverId;
+                var serverId = __instance._raidSettings?.serverId;
                 var path = Plugin.SavePath(__instance.Profile.Id);
                 var sections = Core.SnapshotFile.LoadNewestValid(path, out _, null);
                 if (string.IsNullOrEmpty(serverId) || sections == null ||
@@ -108,7 +136,7 @@ namespace SPSave.Game
                 {
                     return;
                 }
-                var manifest = Newtonsoft.Json.JsonConvert.DeserializeObject<Manifest>(System.Text.Encoding.UTF8.GetString(bytes));
+                var manifest = Core.SaveJson.Read<Manifest>(bytes);
                 if (manifest?.ServerId != serverId)
                 {
                     return;
@@ -120,45 +148,6 @@ namespace SPSave.Game
             catch (Exception e)
             {
                 Plugin.Log.LogError("Checking for a save to discard at raid end failed: " + e);
-            }
-        }
-    }
-
-    /// <summary>The raid timer starts with the time already played, so the clock and the "run-through" rule are right.</summary>
-    internal sealed class GameTimerStartPatch : ModulePatch
-    {
-        protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(GameTimer), nameof(GameTimer.Start));
-
-        [PatchPrefix]
-        private static void Prefix(GameTimer __instance, ref DateTime? startTime, ref TimeSpan? sessionTime)
-        {
-            var clock = ResumeSession.State?.Clock;
-            if (!ResumeSession.Loading || clock == null || clock.SessionSeconds <= 0 || Singleton<AbstractGame>.Instance?.GameTimer != __instance)
-            {
-                return;
-            }
-            var past = Math.Max(0d, Math.Min(clock.PastSeconds, clock.SessionSeconds));
-            startTime = DateTimeExtensions.UtcNow - TimeSpan.FromSeconds(past);
-            sessionTime = TimeSpan.FromSeconds(clock.SessionSeconds);
-        }
-
-        /// <summary>The raid clock now reads the time played: restored wave timers count from this moment.</summary>
-        [PatchPostfix]
-        private static void Postfix(GameTimer __instance)
-        {
-            if (!ResumeSession.Loading || !ResumeSession.WavesRestored || Waves.Aligned
-                || Singleton<AbstractGame>.Instance?.GameTimer != __instance)
-            {
-                return;
-            }
-            Waves.Aligned = true;
-            try
-            {
-                Waves.AlignToRaidClock();
-            }
-            catch (Exception e)
-            {
-                Plugin.Log.LogError("Aligning wave timers to the raid clock failed; waves may come a few seconds early. " + e);
             }
         }
     }
@@ -184,8 +173,8 @@ namespace SPSave.Game
             {
                 if (log && ResumeSession.Phase != ResumePhase.None)
                 {
-                    var timer = Singleton<AbstractGame>.Instance?.GameTimer;
-                    Plugin.Log.LogInfo($"Resumed raid: {what} spawning at raid time {timer?.PastTime.TotalSeconds:F0} s.");
+                    var seconds = Singleton<AbstractGame>.Instance?.GameTimer?.PastTime.TotalSeconds ?? 0d;
+                    Plugin.Log.LogInfo($"Resumed raid: {what} spawning at raid time {seconds:F0} s.");
                 }
                 return true;
             }
@@ -199,78 +188,91 @@ namespace SPSave.Game
         internal static void Reset() => _held = 0;
     }
 
-    internal sealed class WaveSpawnGatePatch : ModulePatch
+    internal sealed class WaveSpawnGatePatch : SavePatch
     {
         protected override MethodBase GetTargetMethod() =>
-            AccessTools.Method(typeof(BotsController), nameof(BotsController.ActivateBotsByWave), new[] { typeof(SpawnWave) });
+            AccessTools.DeclaredMethod(typeof(BotsController), nameof(BotsController.ActivateBotsByWave), new[] { typeof(SpawnWave) });
 
         [PatchPrefix]
-        private static bool Prefix(SpawnWave wave, ref Task __result)
+        private static bool Prefix(SpawnWave wave, ref Il2CppSystem.Threading.Tasks.Task __result)
         {
             if (FreshSpawnGate.Allow($"wave {wave?.WildSpawnType} x{wave?.BotsCount}"))
             {
                 return true;
             }
-            __result = Task.CompletedTask;
+            __result = Il2CppSystem.Threading.Tasks.Task.CompletedTask;
             return false;
         }
     }
 
-    internal sealed class BossSpawnGatePatch : ModulePatch
+    internal sealed class BossSpawnGatePatch : SavePatch
     {
         protected override MethodBase GetTargetMethod() =>
-            AccessTools.Method(typeof(BotsController), nameof(BotsController.ActivateBotsByWave), new[] { typeof(BossLocationSpawn) });
+            AccessTools.DeclaredMethod(typeof(BotsController), nameof(BotsController.ActivateBotsByWave), new[] { typeof(BossLocationSpawn) });
 
         [PatchPrefix]
         private static bool Prefix(BossLocationSpawn wave) => FreshSpawnGate.Allow($"boss wave {wave?.BossType}", log: true);
     }
 
-    internal sealed class FreeSpawnGatePatch : ModulePatch
+    internal sealed class FreeSpawnGatePatch : SavePatch
     {
         protected override MethodBase GetTargetMethod() =>
-            AccessTools.Method(typeof(BotsController), nameof(BotsController.ActivateBotsWithoutWave));
+            AccessTools.DeclaredMethod(typeof(BotsController), nameof(BotsController.ActivateBotsWithoutWave));
 
         [PatchPrefix]
         private static bool Prefix(int count) => FreshSpawnGate.Allow($"{count} bots without a wave");
     }
 
     /// <summary>The saved world replaces the server's freshly generated loot before it is spawned.</summary>
-    internal sealed class SpawnLootPatch : ModulePatch
+    internal sealed class SpawnLootPatch : SavePatch
     {
-        protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(BaseLocalGame<EftGamePlayerOwner>), nameof(BaseLocalGame<EftGamePlayerOwner>.SpawnLoot));
+        protected override MethodBase GetTargetMethod() => AccessTools.DeclaredMethod(typeof(BaseLocalGame<EftGamePlayerOwner>), nameof(BaseLocalGame<EftGamePlayerOwner>.SpawnLoot));
 
         [PatchPrefix]
         private static void Prefix(LocationSettings.Location location)
         {
             if (ResumeSession.Loading && ResumeSession.Loot != null)
             {
-                location.Loot = ResumeSession.Loot;
-            }
-        }
-    }
-
-    /// <summary>GameWorld.SpawnLoot(initial: true) marks every item found in raid; the saved flags go back afterwards.</summary>
-    internal sealed class WorldSpawnLootPatch : ModulePatch
-    {
-        protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(GameWorld), nameof(GameWorld.SpawnLoot));
-
-        [PatchPostfix]
-        private static void Postfix(bool initial)
-        {
-            if (ResumeSession.Loading && initial)
-            {
-                ResumeSession.RestoreFoundInRaid();
+                location.Loot = WorldLoot.ToLootData(ResumeSession.Loot);
             }
         }
     }
 
     /// <summary>
-    /// BaseLocalGame.vmethod_3 clears found-in-raid on the player's items at spawn; not on a resumed profile.
+    /// GameWorld.SpawnLoot(initial: true) marks every item found in raid; the saved flags go back afterwards. The player's
+    /// ManageGameQuests runs next (BaseLocalGame.SpawnLoot) and must not reset the one-raid quest counters: from here
+    /// until the game starts the player counts as continuing a raid (ContinuedSession).
+    /// </summary>
+    internal sealed class WorldSpawnLootPatch : SavePatch
+    {
+        protected override MethodBase GetTargetMethod() => AccessTools.DeclaredMethod(typeof(GameWorld), nameof(GameWorld.SpawnLoot));
+
+        [PatchPostfix]
+        private static void Postfix(bool initial)
+        {
+            if (!ResumeSession.Loading || !initial)
+            {
+                return;
+            }
+            try
+            {
+                ResumeSession.RestoreFoundInRaid();
+                ContinuedSession.Begin();
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogError("Finishing the saved loot failed: " + e);
+            }
+        }
+    }
+
+    /// <summary>
+    /// BaseLocalGame.PlayerFactory clears found-in-raid on the player's items at spawn; not on a resumed profile.
     /// LocalGame.CreateBotByProfile sets every item on a bot to (side == Savage); a restored bot keeps its saved flags.
     /// </summary>
-    internal sealed class SpawnedInSessionPatch : ModulePatch
+    internal sealed class SpawnedInSessionPatch : SavePatch
     {
-        protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(Profile), nameof(Profile.SetSpawnedInSession));
+        protected override MethodBase GetTargetMethod() => AccessTools.DeclaredMethod(typeof(Profile), nameof(Profile.SetSpawnedInSession));
 
         [PatchPrefix]
         private static bool Prefix(Profile __instance, bool value)
@@ -279,31 +281,44 @@ namespace SPSave.Game
             {
                 return false;
             }
-            return value || !ResumeSession.Active || !ReferenceEquals(__instance, ResumeSession.Profile);
+            return value || !ResumeSession.Active || !Il2CppHelpers.Same(__instance, ResumeSession.Profile);
         }
     }
 
-    /// <summary>The Labs keycard was used when the raid first started; don't use it up again.</summary>
-    internal sealed class KeycardPatch : ModulePatch
+    /// <summary>
+    /// The Labs keycard was used when the raid first started; don't use it up again. BaseLocalGame.Run looks for the key
+    /// this map uses up in the player's items and removes it. The game has TryGetUsedLocationItemRequirement built into
+    /// Run, so the patch is on what that calls. Menus, invites and transits ask the same method: only answered while a
+    /// resume is loading.
+    /// </summary>
+    internal sealed class KeycardPatch : SavePatch
     {
-        protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(BaseLocalGame<EftGamePlayerOwner>), nameof(BaseLocalGame<EftGamePlayerOwner>.RemoveUsedLocationKeycard));
+        protected override MethodBase GetTargetMethod() =>
+            AccessTools.DeclaredMethod(typeof(LocationAccessRequirementsUtility), nameof(LocationAccessRequirementsUtility.TryFindSatisfiedRequirement));
 
         [PatchPrefix]
-        private static bool Prefix() => !ResumeSession.Active;
+        private static bool Prefix(ref bool __result)
+        {
+            if (!ResumeSession.Active)
+            {
+                return true;
+            }
+            __result = false;
+            return false;
+        }
     }
 
     /// <summary>
-    /// The game starts (BaseLocalGame.vmethod_6): the timer starts, skill fatigue is zeroed, and the entry point is
-    /// overwritten from the spawn point. Keep the saved entry point and fatigue, then restore the rest of the raid.
+    /// The game starts (BaseLocalGame.SessionRun, 4.1's vmethod_6): the timer starts, skill fatigue is zeroed, and the
+    /// entry point is overwritten from the spawn point. Keep the saved entry point and fatigue, set the clock to the time
+    /// played, then restore the rest of the raid.
     /// </summary>
-    internal sealed class GameStartPatch : ModulePatch
+    internal sealed class GameStartPatch : SavePatch
     {
-        private static readonly AccessTools.FieldRef<BaseLocalGame<EftGamePlayerOwner>, string> EntryPoint =
-            AccessTools.FieldRefAccess<BaseLocalGame<EftGamePlayerOwner>, string>("_entryPoint");
-
         private static Dictionary<Skill, float> _fatigue;
 
-        protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(BaseLocalGame<EftGamePlayerOwner>), "vmethod_6");
+        protected override MethodBase GetTargetMethod() =>
+            AccessTools.DeclaredMethod(typeof(BaseLocalGame<EftGamePlayerOwner>), nameof(BaseLocalGame<EftGamePlayerOwner>.SessionRun), Type.EmptyTypes);
 
         [PatchPrefix]
         private static void Prefix(BaseLocalGame<EftGamePlayerOwner> __instance)
@@ -312,12 +327,24 @@ namespace SPSave.Game
             {
                 return;
             }
-            var saved = ResumeSession.Profile.Info.EntryPoint;
-            if (!string.IsNullOrEmpty(saved))
+            try
             {
-                EntryPoint(__instance) = saved;
+                ContinuedSession.End();
+                var saved = ResumeSession.Profile.Info.EntryPoint;
+                if (!string.IsNullOrEmpty(saved))
+                {
+                    __instance._entryPoint = saved;
+                }
+                _fatigue = new Dictionary<Skill, float>();
+                foreach (var skill in __instance.Profile.Skills.Skills)
+                {
+                    _fatigue[skill] = skill.PointsEarned;
+                }
             }
-            _fatigue = __instance.Profile.Skills.Skills.ToDictionary(skill => skill, skill => skill.PointsEarned);
+            catch (Exception e)
+            {
+                Plugin.Log.LogError("Keeping the entry point and skill fatigue failed: " + e);
+            }
         }
 
         [PatchPostfix]
@@ -327,53 +354,65 @@ namespace SPSave.Game
             {
                 return;
             }
-            if (_fatigue != null)
+            Step("skill fatigue", () =>
             {
-                foreach (var pair in _fatigue)
+                foreach (var pair in _fatigue ?? new Dictionary<Skill, float>())
                 {
-                    pair.Key.SetPointsEarnedInSession(pair.Value);
+                    pair.Key.SetPointsEarnedInSession(pair.Value, true);
                 }
                 _fatigue = null;
-            }
-            try
+            });
+            Step("raid clock", () => SetClock(__instance.GameTimer, ResumeSession.State?.Clock));
+            Step("wave timers", () =>
             {
-                RaidRestore.Apply(__instance);
-            }
-            catch (Exception e)
+                if (ResumeSession.WavesRestored)
+                {
+                    Waves.AlignToRaidClock();
+                }
+            });
+            Step("raid", () => RaidRestore.Apply(__instance));
+            Step("last steps", () =>
             {
-                Plugin.Log.LogError("Restoring the raid failed partway: " + e);
-            }
-            if (ResumeSession.Outcome != null)
-            {
-                ResolveBlackout.Begin();
-                ResolveController.Attach(__instance.GameWorld);
-            }
-            else
-            {
-                ReadyController.Attach(__instance.GameWorld);
-            }
+                if (ResumeSession.Outcome != null)
+                {
+                    ResolveBlackout.Begin();
+                    ResolveController.Attach(__instance.GameWorld);
+                }
+                else
+                {
+                    ReadyController.Attach(__instance.GameWorld);
+                }
+            });
         }
-    }
 
-    /// <summary>
-    /// Pit FireTeam fills its spawn lists from the pre-raid group in its own postfix on SendRaidSettings, which
-    /// TarkovApplication.LocalGameCreate calls for every local raid that isn't a transit. On a resume this runs after
-    /// it (Priority.Last) and puts the saved squad there instead (PitFireTeamCompat.PrepareResume), before the player
-    /// is activated (Pit FireTeam prefetches its squad's profiles then).
-    /// </summary>
-    internal sealed class PitSquadPatch : ModulePatch
-    {
-        protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(EftClientBackendSession), nameof(EftClientBackendSession.SendRaidSettings));
-
-        [PatchPostfix]
-        [HarmonyPriority(Priority.Last)]
-        private static void Postfix()
+        /// <summary>
+        /// The raid timer has just started from zero; it now reads the time already played, so the clock and the
+        /// "run-through" rule are right. Set on the timer itself: starting it again would raise its started event twice.
+        /// </summary>
+        private static void SetClock(GameTimer timer, ClockState clock)
         {
-            if (ResumeSession.Phase != ResumePhase.Loading || ResumeSession.State == null || !PitFireTeamCompat.Loaded)
+            if (timer == null || clock == null || clock.SessionSeconds <= 0)
             {
                 return;
             }
-            PitFireTeamCompat.PrepareResume(ResumeSession.State, ending: ResumeSession.Outcome != null);
+            var past = Math.Max(0d, Math.Min(clock.PastSeconds, clock.SessionSeconds));
+            var start = DateTimeExtensions.UtcNow.ToManaged() - TimeSpan.FromSeconds(past);
+            timer._start = ((DateTime?)start).ToIl2Cpp();
+            timer._escape = ((DateTime?)(start + TimeSpan.FromSeconds(clock.SessionSeconds))).ToIl2Cpp();
+            timer.SessionTime = ((TimeSpan?)TimeSpan.FromSeconds(clock.SessionSeconds)).ToIl2Cpp();
+            Plugin.Log.LogInfo($"Raid clock set: {timer.PastTime.ToManaged().TotalSeconds:F0} s played of {clock.SessionSeconds:F0} s (saved {past:F0} s).");
+        }
+
+        private static void Step(string what, Action action)
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogError($"Restoring the raid: {what} failed: {e}");
+            }
         }
     }
 }

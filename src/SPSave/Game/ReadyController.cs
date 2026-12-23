@@ -1,12 +1,11 @@
 using System;
 using System.Collections;
-using System.Reflection;
 using Comfort.Common;
 using EFT;
 using EFT.UI;
 using EFT.UI.BattleTimer;
-using HarmonyLib;
 using SPSave.Core;
+using SPTushonka.Reflection.Il2Cpp;
 using UnityEngine;
 
 namespace SPSave.Game
@@ -19,18 +18,11 @@ namespace SPSave.Game
     /// Exists only for the fade; destroyed after, so it costs nothing during play. Timer handling follows the Pause
     /// mod (netVnum.Pause): the raid timer and panels are shifted by the time the fade took, as when it was frozen.
     /// </summary>
-    internal sealed class ReadyController : MonoBehaviour
+    public sealed class ReadyController : MonoBehaviour
     {
-        private static readonly AccessTools.FieldRef<BaseLocalGame<EftGamePlayerOwner>, DateTime> SessionStartTime =
-            AccessTools.FieldRefAccess<BaseLocalGame<EftGamePlayerOwner>, DateTime>("SessionStartTime");
-
-        private static readonly AccessTools.FieldRef<TimerPanel, DateTime> TimerPanelEnd =
-            AccessTools.FieldRefAccess<TimerPanel, DateTime>("_dateTime");
-
-        /// <summary>PreloaderUI's black overlay; the resume is finished once it is gone.</summary>
-        private static readonly FieldInfo BlackOverlay = AccessTools.Field(typeof(PreloaderUI), "_overlapBlackImage");
-
         private DateTime _startedAt;
+
+        public ReadyController(IntPtr ptr) : base(ptr) { }
 
         internal static void Attach(GameWorld world)
         {
@@ -40,12 +32,11 @@ namespace SPSave.Game
             }
         }
 
-        private void Start()
+        public void Start()
         {
-            _startedAt = DateTimeExtensions.UtcNow;
+            _startedAt = DateTimeExtensions.UtcNow.ToManaged();
             ResumeSession.Phase = ResumePhase.Finishing;
-            PitFireTeamCompat.PlaceSquad(ResumeSession.State);
-            StartCoroutine(ReadyAfterFadeIn());
+            StartCoroutine(ReadyAfterFadeIn().ToIl2Cpp());
         }
 
         private IEnumerator ReadyAfterFadeIn()
@@ -66,15 +57,16 @@ namespace SPSave.Game
         private static bool BlackScreenShowing()
         {
             var ui = MonoBehaviourSingleton<PreloaderUI>.Instance;
-            var overlay = ui != null ? BlackOverlay?.GetValue(ui) as Component : null;
+            // PreloaderUI's black overlay; the resume is finished once it is gone.
+            var overlay = ui != null ? ui._overlapBlackImage : null;
             return overlay != null && overlay.gameObject.activeInHierarchy;
         }
 
         private void Ready()
         {
             // Time from the game start to the end of the fade; the clock is shifted by it, so the time left is what was saved.
-            var faded = DateTimeExtensions.UtcNow - _startedAt;
-            var game = Singleton<AbstractGame>.Instance as BaseLocalGame<EftGamePlayerOwner>;
+            var faded = DateTimeExtensions.UtcNow.ToManaged() - _startedAt;
+            var game = Singleton<AbstractGame>.Instance?.TryCast<BaseLocalGame<EftGamePlayerOwner>>();
             var timer = game?.GameTimer;
             var clock = ResumeSession.State?.Clock;
 
@@ -98,7 +90,7 @@ namespace SPSave.Game
                 {
                     var set = 0;
                     var refused = 0;
-                    foreach (var alive in players)
+                    foreach (var alive in players.ToArray())
                     {
                         var result = AmmoFoundInRaid.Apply(AmmoFoundInRaid.ItemsOf(alive?.Profile), firAmmo);
                         set += result.Set;
@@ -110,10 +102,12 @@ namespace SPSave.Game
             });
             Step("raid timer", () =>
             {
-                if (timer?._startDateTime != null && timer._escapeDateTime != null)
+                var start = timer?._start.ToManaged();
+                var escape = timer?._escape.ToManaged();
+                if (start != null && escape != null)
                 {
-                    timer._startDateTime = timer._startDateTime.Value + faded;
-                    timer._escapeDateTime = timer._escapeDateTime.Value + faded;
+                    timer._start = ((DateTime?)(start.Value + faded)).ToIl2Cpp();
+                    timer._escape = ((DateTime?)(escape.Value + faded)).ToIl2Cpp();
                 }
             });
             Step("timer panels", () =>
@@ -123,20 +117,24 @@ namespace SPSave.Game
                 // now + its own time, loses the time already played and gains the fade time. Panels that
                 // were never shown have no end time (DateTime.MinValue) and are left alone.
                 var shift = faded - TimeSpan.FromSeconds(clock?.PastSeconds ?? 0d);
+                var raidEnd = timer?._escape.ToManaged();
                 foreach (var panel in FindObjectsOfType<TimerPanel>(true))
                 {
-                    var end = TimerPanelEnd(panel);
+                    var end = panel._dateTime.ToManaged();
                     if (end.Year < 2000)
                     {
                         continue;
                     }
-                    if (panel is MainTimerPanel && timer?._escapeDateTime != null)
+                    if (panel.TryCast<MainTimerPanel>() != null)
                     {
-                        TimerPanelEnd(panel) = timer._escapeDateTime.Value;
+                        if (raidEnd != null)
+                        {
+                            panel._dateTime = raidEnd.Value.ToIl2Cpp();
+                        }
                     }
-                    else if (panel is ExitTimerPanel)
+                    else if (panel.TryCast<ExitTimerPanel>() != null)
                     {
-                        TimerPanelEnd(panel) = end + shift;
+                        panel._dateTime = (end + shift).ToIl2Cpp();
                     }
                 }
             });
@@ -144,7 +142,7 @@ namespace SPSave.Game
             {
                 if (game != null && clock != null)
                 {
-                    SessionStartTime(game) = DateTimeExtensions.Now - TimeSpan.FromSeconds(clock.PastSeconds);
+                    game.SessionStartTime = (DateTimeExtensions.Now.ToManaged() - TimeSpan.FromSeconds(clock.PastSeconds)).ToIl2Cpp();
                 }
             });
             Step("time of day", () =>
@@ -156,8 +154,9 @@ namespace SPSave.Game
                 }
             });
 
-            var left = timer?._escapeDateTime != null ? (timer._escapeDateTime.Value - DateTimeExtensions.UtcNow).TotalSeconds : 0d;
-            Plugin.Log.LogInfo($"Resume finished {faded.TotalSeconds:F1} s after the raid started (loading fade); {left:F0} s left of {timer?.SessionSeconds()}.");
+            var endsAt = timer?._escape.ToManaged();
+            var left = endsAt != null ? (endsAt.Value - DateTimeExtensions.UtcNow.ToManaged()).TotalSeconds : 0d;
+            Plugin.Log.LogInfo($"Resume finished {faded.TotalSeconds:F1} s after the raid started (loading fade); {left:F0} s left of {(clock?.SessionSeconds ?? 0d):F0}.");
             ResumeSession.GoLive();
             Destroy(this);
         }
@@ -174,7 +173,7 @@ namespace SPSave.Game
             }
         }
 
-        private void OnDestroy()
+        public void OnDestroy()
         {
             if (ResumeSession.Phase == ResumePhase.Finishing)
             {

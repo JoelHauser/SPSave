@@ -4,7 +4,36 @@ SPT client mod plus a small server mod: save a PMC raid, quit, resume it later. 
 Joel's priorities: zero cost during normal play; verified APIs only (decompile with `ilspycmd`, never guess member
 names); never call anything release-ready before his in-game checks.
 
-## State (2026-11-30)
+## SPT 5.0 port: branch `spt-5.0` (2026-12-22), version 2.0.0
+
+This branch is for SPT 5.0 only (EFT 1.3.5, IL2CPP, BepInEx 6, .NET 10); 4.1 stays on `main`. Everything below this
+section was written for 4.1: behaviour and rules still hold, member names and "passed in game" do not.
+
+- **State: never run in game; on GitHub as branch `spt-5.0`, no release. Not installed: Joel wants it kept out of `H:\5PT` until he says so.** Checked offline: 51/51 tests, SPT's IL2CPP analyzer, jitcheck,
+  icallcheck, all 27 patch targets and arguments against the interop assemblies, none inlined or sharing a native body.
+- Build: `dotnet build src\SPSave -c Release -p:SPTPath=H:\5PT`; server `dotnet build src\SPSave.Server -c Release`;
+  zip with both: `dotnet build src\SPSave -c Release -p:SPTPath=H:\5PT -t:PackageRelease`. Install only with the game
+  and server closed.
+- **Left out, files kept but not compiled:** SAIN, ABPS, Pit FireTeam (client and server lock), Raid Review (both),
+  BossNotifier, MenuPositionsPatch. No 5.0 versions existed to check against. Add each back when its mod is out.
+- **If any patch fails to apply, saving and resuming are off** and a waiting save is kept (`SavePatch.Failed`).
+- Save format: game objects go through the game's own JSON (`GameJson`), SPSave's own data through System.Text.Json
+  (`Core/SaveJson.cs`). The old binary sections are gone; 4.1 saves are refused as another game build.
+- Different from 4.1, because 1.3.5 inlines or changed the old target:
+  - Labs keycard: patch on `LocationAccessRequirementsUtility.TryFindSatisfiedRequirement`, during a resume only.
+    `TryGetUsedLocationItemRequirement` looks right but `Run` has it inlined.
+  - Statistics and one-raid quest counters: a `summonedTransits` entry with an empty map list while each step runs
+    (`ContinuedSession`), not an answer to `IsTransit`.
+  - Raid clock: `_start`, `_escape` and `SessionTime` are set after `SessionRun` (4.1's `vmethod_6`).
+  - Bot groups: `BotsGroup`'s constructor works out its enemies; nothing to pass or set.
+  - Corpses carry no zombie flag; the game passes false for every death, and so does the save.
+  - Server: `InraidCallbacks.SaveProgress` is gone, so no scav-save lock. New locks on the story quest and ending routes
+    (`/client/quest/complete`, `/client/quest/fail`, `/client/ending/obtain`).
+- **First in-game checks:** the log line `SPSave 2.0.0 loaded.` (no "patch(es) failed"); SAVE & QUIT looks stock; save on
+  Factory, relaunch, RECONNECT: gear, position, health, clock, loot, doors, weather, bots, found-in-raid; second save of
+  that raid; LEAVE = MIA; combat save = Killed; extract ends normally with XP kept; Labs keeps a second keycard; autosave.
+
+## State of 4.1 (2026-11-30)
 
 - **1.1.2 is public** (GitHub release `v1.1.2`, notes docs/RELEASE-NOTES-1.1.2.md): Forge issue #3 (RECONNECT and
   LEAVE refused after a transit). Released before any in-game run (Joel's call); Forge upload is Joel's.

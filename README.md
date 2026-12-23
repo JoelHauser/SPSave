@@ -3,6 +3,12 @@
 An SPT mod that lets you save a raid, close the game, and pick up the same raid later: your gear, the world and the
 bots come back where you left them.
 
+> **SPT 5.0 port, not released yet.** This branch builds as 2.0.0 for SPT 5.0 and hasn't been tested in game. For
+> SPT 4.1, use the [`main`](https://github.com/JoelHauser/SPSave/tree/main) branch and its releases. Support for SAIN,
+> ABPS, Pit FireTeam, Raid Review and BossNotifier isn't in this build yet, and 4.1 saves can't be resumed on 5.0.
+
+The rest of this page describes the 4.1 release.
+
 **Version 1.1.0** for **SPT 4.1.6** (EFT 0.16.9.40743), solo PMC raids. Download it from
 [Releases](https://github.com/JoelHauser/SPSave/releases).
 
@@ -67,4 +73,5 @@ dotnet build src\SPSave.Server -c Release -p:SPTPath="<SPT root>"
 dotnet run -c Release --project tests\SPSave.Tests
 ```
 
-The client build needs SAIN installed in that SPT folder (a compile-time reference; SAIN is optional when playing).
+The client builds against the interop assemblies in `BepInEx\interop`: start SPT 5.0 once first. Add
+`-t:PackageRelease` to the client build for a zip with both parts.

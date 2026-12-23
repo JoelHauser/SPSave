@@ -39,7 +39,9 @@ namespace SPSave.Server
                 new ItemEventsLockPatch(),
                 new RaidStartLockPatch(),
                 new RaidEndUnlockPatch(),
-                new ScavSaveLockPatch(),
+                new StoryQuestCompleteLockPatch(),
+                new StoryQuestFailLockPatch(),
+                new EndingLockPatch(),
                 new PrestigeLockPatch(),
                 new ScavRegenerateLockPatch(),
                 new WipeUnlockPatch(),
@@ -51,16 +53,6 @@ namespace SPSave.Server
                 patch.Enable();
             }
             Log($"Loaded: {patches.Length} lock patches.");
-            var pit = PitFireTeamLock.Enable();
-            if (pit != null)
-            {
-                Log(pit + ".");
-            }
-            var raidReview = RaidReviewContinuation.Enable();
-            if (raidReview != null)
-            {
-                Log(raidReview + ".");
-            }
             return Task.CompletedTask;
         }
     }

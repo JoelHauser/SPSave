@@ -2,19 +2,18 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
-using System.Text;
-using BepInEx;
-using BepInEx.Bootstrap;
+using BepInEx.Unity.IL2CPP;
 using Comfort.Common;
 using EFT;
 using EFT.HealthSystem;
 using EFT.Interactive;
 using EFT.InventoryLogic;
 using EFT.Weather;
-using HarmonyLib;
+using Il2CppInterop.Runtime.InteropTypes;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using JsonType;
-using Newtonsoft.Json;
 using SPSave.Core;
+using SPTushonka.Reflection.Il2Cpp;
 using UnityEngine;
 
 namespace SPSave.Game
@@ -43,8 +42,8 @@ namespace SPSave.Game
         /// <summary>Bot profiles by section name, flattened like the player's.</summary>
         public readonly List<KeyValuePair<string, ProfileDescriptor>> Bots = new List<KeyValuePair<string, ProfileDescriptor>>();
         /// <summary>World loot as LootItemSerializer records, what the game's JSON converter writes for each entry.</summary>
-        public readonly List<object> Loot = new List<object>();
-        public WeatherNode[] Weather;
+        public readonly List<Il2CppSystem.Object> Loot = new List<Il2CppSystem.Object>();
+        public List<WeatherNode> Weather;
     }
 
     /// <summary>
@@ -57,14 +56,10 @@ namespace SPSave.Game
     {
         public const string ManifestSection = "manifest.json";
         public const string StateSection = "state.json";
-        /// <summary>Older saves: binary "player.profile". Current: "player.profile.json" (see ProfileCodec).</summary>
         public const string PlayerSection = "player.profile";
         public const string PlayerJsonSection = PlayerSection + ProfileCodec.JsonSuffix;
         public const string BotSectionPrefix = "bot/";
         public const string WeatherSection = "weather.json";
-
-        internal static readonly AccessTools.FieldRef<BaseLocalGame<EftGamePlayerOwner>, LocalRaidSettings> RaidSettings =
-            AccessTools.FieldRefAccess<BaseLocalGame<EftGamePlayerOwner>, LocalRaidSettings>("_raidSettings");
 
         /// <summary>Capture and serialize in one go, all on the main thread (Save &amp; Quit).</summary>
         public static CaptureResult Run(float combatWindowSeconds)
@@ -107,7 +102,7 @@ namespace SPSave.Game
             report.Step("player flatten", Lap(step));
             state.Player = ReadPlayer(player);
             report.PlayerEffects = state.Player.Effects.Count;
-            report.PlayerItemIds = player.Profile.Inventory.GetPlayerItems(EPlayerItems.All).Select(i => i.Id).Distinct().Count();
+            report.PlayerItemIds = Il2CppHelpers.PlayerItems(player.Profile).Select(i => i.Id).Distinct().Count();
             state.Player.FoundInRaidItems = CountFoundInRaid(player.Profile);
             state.Player.Items = ItemsOf(player.Profile);
             ReadSearch(player, state.Player);
@@ -115,13 +110,14 @@ namespace SPSave.Game
             report.PlayerMs = Lap(watch);
 
             // Living bots: their profiles (identity, gear, health), where they are, and what they know about the player.
+            var alive = world.AllAlivePlayersList.ToArray();
             var awareness = new List<BotAwareness>();
             var groups = new Dictionary<BotsGroup, int>();
             var itemOwners = new List<KeyValuePair<string, IEnumerable<string>>>
             {
                 new KeyValuePair<string, IEnumerable<string>>("player", state.Player.Items.Select(i => i.Id).ToList())
             };
-            foreach (var bot in world.AllAlivePlayersList)
+            foreach (var bot in alive)
             {
                 if (bot == null || bot.IsYourPlayer)
                 {
@@ -155,21 +151,11 @@ namespace SPSave.Game
             }
             report.BotsAlive = state.Bots.Count;
             step.Restart();
-            // Pit FireTeam: which of those bots are the player's followers (refuses the save if it can't tell).
-            var pitWatch = Stopwatch.StartNew();
-            state.PitFollowers = PitFireTeamCompat.Capture(player);
-            var pit = PitFireTeamCompat.Describe(state.PitFollowers);
-            if (pit != null)
-            {
-                Plugin.Log.LogInfo(pit + (state.PitFollowers.Count > 0 ? ": " + string.Join(", ", state.PitFollowers.Select(f => $"{f.Nickname} ({f.Kind})")) : "") +
-                                   $" ({pitWatch.Elapsed.TotalMilliseconds:F0} ms).");
-            }
             var verdict = CombatRule.Evaluate(awareness, combatWindowSeconds);
             state.Combat = new CombatState { WindowSeconds = combatWindowSeconds, InCombat = verdict.InCombat, Detail = verdict.Describe() };
             report.InCombat = verdict.InCombat;
             report.CombatDetail = verdict.Describe();
-            state.RaidReviewElapsedMs = RaidReviewCompat.ReadElapsedMs();
-            report.Step("pit+combat", Lap(step));
+            report.Step("combat", Lap(step));
             // Spawn waves to come. Without them a resume holds fresh spawns instead of failing.
             try
             {
@@ -190,9 +176,10 @@ namespace SPSave.Game
             report.Step("loot collect", Lap(step));
             foreach (var entry in loot)
             {
-                snapshot.Loot.Add(entry is JsonCorpse corpse
-                    ? ((ISerializer<JsonCorpse>)new LootItemSerializer()).Serialize(corpse)
-                    : ((ISerializer<JsonLootItem>)new LootItemSerializer()).Serialize(entry));
+                var corpse = entry.TryCast<JsonCorpse>();
+                snapshot.Loot.Add(corpse != null
+                    ? new LootItemSerializer().Cast<ISerializer<JsonCorpse>>().Serialize(corpse)
+                    : new LootItemSerializer().Cast<ISerializer<JsonLootItem>>().Serialize(entry));
             }
             report.Step("loot flatten", Lap(step));
             report.WorldItemIds = result.WorldItemIds.Count;
@@ -200,7 +187,7 @@ namespace SPSave.Game
             // Found-in-raid ammo (Actually Found In Raid): a rebuild loses it, so the save lists it (AmmoFoundInRaid).
             var firAmmo = new HashSet<string>(StringComparer.Ordinal);
             AmmoFoundInRaid.Collect(AmmoFoundInRaid.ItemsOf(player.Profile), firAmmo);
-            foreach (var bot in world.AllAlivePlayersList)
+            foreach (var bot in alive)
             {
                 if (bot != null && !bot.IsYourPlayer)
                 {
@@ -233,7 +220,7 @@ namespace SPSave.Game
             report.Weather = !state.Clock.HasWeather ? "none on this map"
                 : state.Clock.WeatherNodes == 0 ? "NODES MISSING"
                 : $"{state.Clock.WeatherNodes} nodes{(state.Clock.WeatherMatchesCurve ? "" : ", curve differs")}";
-            snapshot.Weather = nodes?.ToArray();
+            snapshot.Weather = nodes == null ? null : new List<WeatherNode>(nodes);
             snapshot.Manifest = BuildManifest(world, player);
             report.Step("clock", Lap(step));
             report.WorldMs = Lap(watch);
@@ -252,7 +239,7 @@ namespace SPSave.Game
             var watch = Stopwatch.StartNew();
             var step = Stopwatch.StartNew();
             result.Sections.Clear();
-            result.Sections.Add(Section(ManifestSection, Json(snapshot.Manifest)));
+            result.Sections.Add(Section(ManifestSection, SaveJson.Write(snapshot.Manifest)));
             result.Sections.Add(Section(PlayerJsonSection, ProfileCodec.Write(snapshot.Player)));
             report.Step("player json", Lap(step));
             report.PlayerMs += Lap(watch);
@@ -262,17 +249,16 @@ namespace SPSave.Game
             }
             report.Step("bots json", Lap(step));
             report.BotsMs += Lap(watch);
-            result.Sections.Add(new KeyValuePair<string, byte[]>(WorldLoot.JsonSection,
-                Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(snapshot.Loot.ToArray(), EftJsonConverters.Converters))));
+            result.Sections.Add(Section(WorldLoot.JsonSection, GameJson.WriteArray(snapshot.Loot)));
             report.Step("loot json", Lap(step));
             report.LootMs += Lap(watch);
             if (snapshot.Weather != null)
             {
-                result.Sections.Add(Section(WeatherSection, Encoding.UTF8.GetBytes(snapshot.Weather.ToJson())));
+                result.Sections.Add(Section(WeatherSection, GameJson.WriteArray(snapshot.Weather)));
             }
             report.Step("weather json", Lap(step));
             report.WorldMs += Lap(watch);
-            result.Sections.Add(Section(StateSection, Json(snapshot.State)));
+            result.Sections.Add(Section(StateSection, SaveJson.Write(snapshot.State)));
             report.StateMs = Lap(watch);
         }
 
@@ -282,7 +268,7 @@ namespace SPSave.Game
         /// </summary>
         private static void Flatten(ProfileDescriptor descriptor)
         {
-            descriptor.Inventory?.OnJSONSerializing(default(System.Runtime.Serialization.StreamingContext));
+            descriptor.Inventory?.OnJSONSerializing(new Il2CppSystem.Runtime.Serialization.StreamingContext());
         }
 
         /// <summary>
@@ -295,11 +281,11 @@ namespace SPSave.Game
 
         internal static ProfileDescriptor Describe(Player player)
         {
-            var descriptor = new ProfileDescriptor(player.Profile, FullySearchedSearchController.Instance);
+            var descriptor = new ProfileDescriptor(player.Profile, FullySearchedSearchController.Instance.Cast<ISearchController>());
             var health = player.ActiveHealthController;
             if (health != null)
             {
-                descriptor.Health = health.Store();
+                descriptor.Health = health.Store(null);
             }
             return descriptor;
         }
@@ -307,14 +293,21 @@ namespace SPSave.Game
         /// <summary>What the player has searched and seen; a resume marks the same world items again.</summary>
         private static void ReadSearch(Player player, PlayerState state)
         {
-            if (player.SearchController is PlayerSearchController search)
+            var search = player.SearchController?.TryCast<PlayerSearchController>();
+            if (search != null)
             {
-                state.Searched = search._searchedItems.Where(i => i != null).Select(i => i.Id).Distinct().ToList();
+                state.Searched = Items(search._searchedItems).Where(i => i != null).Select(i => i.Id).Distinct().ToList();
             }
-            if (player.SearchController is ActiveSearchController active)
+            var active = player.SearchController?.TryCast<ActiveSearchController>();
+            if (active != null)
             {
-                state.Known = active._knownItems.Keys.Where(i => i != null).Select(i => i.Id).Distinct().ToList();
+                state.Known = active._knownItems.ToManagedDictionary().Keys.Where(i => i != null).Select(i => i.Id).Distinct().ToList();
             }
+        }
+
+        private static List<SearchableItem> Items(Il2CppSystem.Collections.Generic.HashSet<SearchableItem> set)
+        {
+            return set.Cast<Il2CppSystem.Collections.Generic.IEnumerable<SearchableItem>>().ToManagedList();
         }
 
         /// <summary>Every item on a profile's player, with where it sits, for InventoryCheck.</summary>
@@ -322,7 +315,7 @@ namespace SPSave.Game
         {
             var records = new List<ItemRecord>();
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var item in profile.Inventory.GetPlayerItems(EPlayerItems.All))
+            foreach (var item in Il2CppHelpers.PlayerItems(profile))
             {
                 if (item == null || !seen.Add(item.Id))
                 {
@@ -334,10 +327,10 @@ namespace SPSave.Game
                     Id = item.Id,
                     Template = item.TemplateId.ToString(),
                     FoundInRaid = item.SpawnedInSession,
-                    IsAmmo = item is Ammo,
+                    IsAmmo = item.TryCast<Ammo>() != null,
                     // A top-level item's address points at its owner (an ItemController) in a live raid and at
                     // nothing in a rebuilt profile: both are the root.
-                    Where = container == null || container is ItemController ? "(root)" : $"{container.ID} of {container.ParentItem?.Id}"
+                    Where = container == null || container.TryCast<ItemController>() != null ? "(root)" : $"{container.ID} of {container.ParentItem?.Id}"
                 });
             }
             return records;
@@ -374,33 +367,20 @@ namespace SPSave.Game
 
         internal static int CountFoundInRaid(Profile profile)
         {
-            return profile.Inventory.GetPlayerItems(EPlayerItems.All).Where(i => i.SpawnedInSession).Select(i => i.Id).Distinct().Count();
+            return Il2CppHelpers.PlayerItems(profile).Where(i => i.SpawnedInSession).Select(i => i.Id).Distinct().Count();
         }
 
         internal static void AddIds(Item root, HashSet<string> ids)
         {
-            if (root == null)
+            foreach (var item in Il2CppHelpers.WithContents(root))
             {
-                return;
-            }
-            ids.Add(root.Id);
-            if (root is ContainerCollection collection)
-            {
-                foreach (var item in collection.GetAllItemsFromCollection())
-                {
-                    ids.Add(item.Id);
-                }
+                ids.Add(item.Id);
             }
         }
 
         private static void AddLive(Item root, CaptureResult result, string where)
         {
-            if (root == null)
-            {
-                return;
-            }
-            var items = root is ContainerCollection collection ? collection.GetAllItemsFromCollection() : new[] { root };
-            foreach (var item in items)
+            foreach (var item in Il2CppHelpers.WithContents(root))
             {
                 result.WorldItemIds.Add(item.Id);
                 result.WorldItems[item.Id] = new KeyValuePair<Item, string>(item, where);
@@ -417,8 +397,10 @@ namespace SPSave.Game
                 skipped[reason] = skipped.TryGetValue(reason, out var n) ? n + 1 : 1;
             }
 
-            foreach (var killable in world.LootList)
+            foreach (var entry in world.LootList.ToArray())
             {
+                // The game's list holds IKillable; what it is decides how it is saved.
+                var killable = Concrete(entry);
                 try
                 {
                     switch (killable)
@@ -443,7 +425,8 @@ namespace SPSave.Game
                                 // Fresh, not the cached TransformSyncs: a ragdoll can settle after the cache is filled.
                                 Bones = corpse.GetTransformSync(),
                                 ProfileID = corpse.PlayerProfileID,
-                                IsZombieCorpse = corpse.IsZombieCorpse,
+                                // 1.3.5 keeps no zombie flag on a corpse: Player.CreateCorpse passes false for every death.
+                                IsZombieCorpse = false,
                                 PlatformId = -1
                             });
                             report.Corpses++;
@@ -455,7 +438,7 @@ namespace SPSave.Game
                             var root = item.ItemOwner?.RootItem ?? item.Item;
                             if (root == null)
                             {
-                                Skip(item.GetType().Name + " without item");
+                                Skip(NativeName(item) + " without item");
                                 break;
                             }
                             var t = item.transform;
@@ -476,7 +459,7 @@ namespace SPSave.Game
                             var root = container.ItemOwner?.RootItem;
                             if (root == null || string.IsNullOrEmpty(container.Id))
                             {
-                                Skip(root == null ? container.GetType().Name + " without items" : container.GetType().Name + " without id");
+                                Skip(root == null ? NativeName(container) + " without items" : NativeName(container) + " without id");
                                 break;
                             }
                             var t = container.transform;
@@ -494,7 +477,7 @@ namespace SPSave.Game
                             break;
                         }
                         default:
-                            Skip(killable == null ? "null entry" : killable.GetType().Name);
+                            Skip(killable == null ? "null entry" : NativeName(killable));
                             break;
                     }
                 }
@@ -579,10 +562,9 @@ namespace SPSave.Game
                     state.FollowersTarget = owner.Boss.TargetFollowersCount;
                 }
                 state.Zone = owner.SpawnBotZone != null ? owner.SpawnBotZone.NameZone : null;
-                state.Personality = SainCompat.ReadPersonality(owner);
             }
-            var enemies = owner != null ? owner.EnemiesController?.EnemyInfos : null;
-            if (enemies != null && enemies.TryGetValue(mainPlayer, out var info) && info != null)
+            var info = EnemyInfoOf(owner, mainPlayer);
+            if (info != null)
             {
                 var now = Time.time;
                 awareness.Knows = true;
@@ -605,14 +587,14 @@ namespace SPSave.Game
             {
                 return effects;
             }
-            foreach (var effect in health.Effects)
+            foreach (var effect in health._effects.ToArray())
             {
-                var painKiller = effect as ActiveHealthController.PainKiller;
+                var painKiller = effect.TryCast<ActiveHealthController.PainKiller>();
                 effects.Add(new EffectState
                 {
                     ItemTemplateId = painKiller?.ItemTemplateId,
                     MaxDuration = painKiller?.MaxDuration ?? 0f,
-                    Type = effect.GetType().Name,
+                    Type = NativeName(effect),
                     BodyPart = effect.BodyPart.ToString(),
                     State = effect.State.ToString(),
                     StateCurrentTime = effect.StateCurrentTime,
@@ -630,31 +612,31 @@ namespace SPSave.Game
         private static List<DoorState> ReadDoors()
         {
             var doors = new List<DoorState>();
-            foreach (var obj in LocationScene.GetAllObjects<WorldInteractiveObject>())
+            foreach (var obj in LocationScene.GetAllObjects<WorldInteractiveObject>(false).ToManagedList())
             {
                 if (obj == null || string.IsNullOrEmpty(obj.Id))
                 {
                     continue;
                 }
-                doors.Add(new DoorState { Id = obj.Id, Kind = obj.GetType().Name, State = (int)obj.DoorState, Broken = obj is Door door && door.IsBroken });
+                doors.Add(new DoorState { Id = obj.Id, Kind = NativeName(obj), State = (int)obj.DoorState, Broken = obj.TryCast<Door>()?.IsBroken == true });
             }
             return doors;
         }
 
-        private static ClockState ReadClock(GameWorld world, WeatherNode[] nodes)
+        private static ClockState ReadClock(GameWorld world, Il2CppReferenceArray<WeatherNode> nodes)
         {
             var clock = new ClockState();
             var timer = Singleton<AbstractGame>.Instance?.GameTimer;
             if (timer != null)
             {
-                clock.PastSeconds = timer.PastTime.TotalSeconds;
-                clock.SessionSeconds = timer.SessionTime?.TotalSeconds ?? 0d;
+                clock.PastSeconds = timer.PastTime.ToManaged().TotalSeconds;
+                clock.SessionSeconds = timer.SessionTime.ToManaged()?.TotalSeconds ?? 0d;
                 clock.RemainingSeconds = clock.SessionSeconds - clock.PastSeconds;
             }
             var gameTime = world.GameDateTime;
             if (gameTime != null)
             {
-                var now = gameTime.Calculate();
+                var now = gameTime.Calculate().ToManaged();
                 clock.GameTimeTicks = now.Ticks;
                 clock.GameTime = now.ToString("yyyy-MM-dd HH:mm:ss");
                 clock.TimeFactor = gameTime.TimeFactor;
@@ -662,7 +644,7 @@ namespace SPSave.Game
             }
             clock.HasWeather = WeatherController.Instance != null;
             clock.WeatherNodes = nodes?.Length ?? 0;
-            var curve = clock.HasWeather ? WeatherController.Instance.WeatherCurve as WeatherCurve : null;
+            var curve = clock.HasWeather ? WeatherController.Instance.WeatherCurve?.TryCast<WeatherCurve>() : null;
             clock.WeatherMatchesCurve = nodes != null && nodes.Length > 0 && curve != null && curve.StartTime == nodes[0].Time;
             return clock;
         }
@@ -674,42 +656,33 @@ namespace SPSave.Game
                 ModVersion = Plugin.Version,
                 CreatedUtc = DateTime.UtcNow.ToString("o"),
                 GameVersion = GameVersion(),
-                SptVersion = PluginVersion("com.SPT.core"),
+                SptVersion = PluginVersion("com.sptushonka.core"),
                 ProfileId = player.ProfileId,
                 Side = player.Side.ToString(),
                 Map = world.LocationId
             };
-            if (Singleton<AbstractGame>.Instance is BaseLocalGame<EftGamePlayerOwner> game)
+            var settings = Singleton<AbstractGame>.Instance?.TryCast<BaseLocalGame<EftGamePlayerOwner>>()?._raidSettings;
+            if (settings != null)
             {
-                var settings = RaidSettings(game);
-                if (settings != null)
-                {
-                    manifest.ServerId = settings.serverId;
-                    manifest.TimeVariant = settings.timeVariant.ToString();
-                }
+                manifest.ServerId = settings.serverId;
+                manifest.TimeVariant = settings.timeVariant.ToString();
             }
-            foreach (var info in Chainloader.PluginInfos.Values.OrderBy(i => i.Metadata.GUID, StringComparer.Ordinal))
+            foreach (var info in IL2CPPChainloader.Instance.Plugins.Values.OrderBy(i => i.Metadata.GUID, StringComparer.Ordinal))
             {
                 manifest.Plugins.Add(info.Metadata.GUID + "@" + info.Metadata.Version);
             }
             return manifest;
         }
 
-        /// <summary>
-        /// The game's build id, e.g. "0.16.9.5.40743". It is a const (BuildInfo.string_0), so it is read by reflection:
-        /// referencing it would bake in the value from build time. Mono reads the exe's file version truncated
-        /// ("0.16.9.4074" in the first in-game run), so that is only a fallback.
-        /// </summary>
+        /// <summary>The game's build, e.g. "1.3.5.1.48982", from the exe's version.</summary>
         internal static string GameVersion()
         {
             try
             {
-                if (AccessTools.Field(typeof(BuildInfo), "string_0")?.GetRawConstantValue() is string build && build.Length > 0)
-                {
-                    return build;
-                }
                 var file = FileVersionInfo.GetVersionInfo(BepInEx.Paths.ExecutablePath);
-                return $"{file.FileMajorPart}.{file.FileMinorPart}.{file.FileBuildPart}.{file.FilePrivatePart}";
+                return string.IsNullOrWhiteSpace(file.FileVersion)
+                    ? $"{file.FileMajorPart}.{file.FileMinorPart}.{file.FileBuildPart}.{file.FilePrivatePart}"
+                    : file.FileVersion.Trim();
             }
             catch (Exception)
             {
@@ -717,19 +690,38 @@ namespace SPSave.Game
             }
         }
 
+        /// <summary>The object's own class, whatever type the wrapper in hand has.</summary>
+        private static string NativeName(Il2CppObjectBase obj)
+        {
+            return obj.Cast<Il2CppSystem.Object>().GetIl2CppType().Name;
+        }
+
+        /// <summary>The loot entry as the class it is saved by, or the entry itself for any other kind.</summary>
+        private static Il2CppObjectBase Concrete(IKillable entry)
+        {
+            return entry == null ? null
+                : entry.TryCast<Corpse>() ?? entry.TryCast<LootItem>() ?? entry.TryCast<LootableContainer>() ?? (Il2CppObjectBase)entry;
+        }
+
+        /// <summary>What the bot knows of the player. Looked up by profile: the dictionary's keys are interfaces.</summary>
+        private static EnemyInfo EnemyInfoOf(BotOwner owner, Player player)
+        {
+            var infos = owner?.EnemiesController?.EnemyInfos;
+            if (infos == null)
+            {
+                return null;
+            }
+            return infos.TryGetValue(player.Cast<IPlayer>(), out var info) ? info : null;
+        }
+
         private static string PluginVersion(string guid)
         {
-            return Chainloader.PluginInfos.TryGetValue(guid, out var info) ? info.Metadata.Version.ToString() : null;
+            return IL2CPPChainloader.Instance.Plugins.TryGetValue(guid, out var info) ? info.Metadata.Version.ToString() : null;
         }
 
         private static KeyValuePair<string, byte[]> Section(string name, byte[] data)
         {
             return new KeyValuePair<string, byte[]>(name, data);
-        }
-
-        private static byte[] Json(object value)
-        {
-            return Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(value, Formatting.Indented));
         }
 
         private static float[] Floats(Vector3 v)

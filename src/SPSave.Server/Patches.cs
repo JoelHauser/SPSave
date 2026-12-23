@@ -8,6 +8,7 @@ using SPTarkov.Server.Core.Controllers;
 using SPTarkov.Server.Core.Models.Common;
 using SPTarkov.Server.Core.Models.Eft.Launcher;
 using SPTarkov.Server.Core.Models.Eft.Match;
+using SPTarkov.Server.Core.Models.Eft.Quests;
 using SPTarkov.Server.Core.Models.Enums;
 
 namespace SPSave.Server
@@ -93,13 +94,35 @@ namespace SPSave.Server
         }
     }
 
-    internal sealed class ScavSaveLockPatch : AbstractPatch
+    // New in 5.0: story quests and endings change the profile through routes of their own, not item events.
+
+    internal sealed class StoryQuestCompleteLockPatch : AbstractPatch
     {
-        protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(InraidCallbacks), nameof(InraidCallbacks.SaveProgress));
+        protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(QuestCallbacks), nameof(QuestCallbacks.CompleteQuest),
+            new[] { typeof(string), typeof(CompleteStoryQuestRequest), typeof(MongoId) });
 
         [PatchPrefix]
         private static bool Prefix(MongoId sessionID, ref ValueTask<string> __result) =>
-            Refusal.Refuse(sessionID, "a scav save", ref __result);
+            Refusal.Refuse(sessionID, "completing a story quest", ref __result);
+    }
+
+    internal sealed class StoryQuestFailLockPatch : AbstractPatch
+    {
+        protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(QuestCallbacks), nameof(QuestCallbacks.FailQuest),
+            new[] { typeof(string), typeof(FailStoryQuestRequest), typeof(MongoId) });
+
+        [PatchPrefix]
+        private static bool Prefix(MongoId sessionID, ref ValueTask<string> __result) =>
+            Refusal.Refuse(sessionID, "failing a story quest", ref __result);
+    }
+
+    internal sealed class EndingLockPatch : AbstractPatch
+    {
+        protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(EndingCallbacks), nameof(EndingCallbacks.ObtainEnding));
+
+        [PatchPrefix]
+        private static bool Prefix(MongoId sessionID, ref ValueTask<string> __result) =>
+            Refusal.Refuse(sessionID, "an ending", ref __result);
     }
 
     internal sealed class PrestigeLockPatch : AbstractPatch

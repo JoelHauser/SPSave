@@ -1,12 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
 using EFT;
-using EFT.BinarySerialization;
 using EFT.Weather;
-using Mirror;
-using Newtonsoft.Json;
 using SPSave.Core;
 
 namespace SPSave.Game
@@ -70,7 +66,7 @@ namespace SPSave.Game
                     {
                         RaidCapture.AddIds(entry.Item, ids);
                     }
-                    var corpses = loot.Count(entry => entry is JsonType.JsonCorpse);
+                    var corpses = loot.Count(entry => entry.TryCast<JsonType.JsonCorpse>() != null);
                     worldIds = ids.Count;
                     CompareWorld(ids, corpses, liveWorldIds, liveItems, expectedCorpses, problems);
                 }
@@ -94,7 +90,7 @@ namespace SPSave.Game
             {
                 if (sections.TryGetValue(RaidCapture.PlayerJsonSection, out var playerBytes) && sections.TryGetValue(RaidCapture.StateSection, out var stateBytes))
                 {
-                    var state = JsonConvert.DeserializeObject<RaidState>(Encoding.UTF8.GetString(stateBytes));
+                    var state = SaveJson.Read<RaidState>(stateBytes);
                     var descriptor = ProfileCodec.Read(RaidCapture.PlayerJsonSection, playerBytes);
                     RebuildPlayer(descriptor, state, problems);
                 }
@@ -108,8 +104,8 @@ namespace SPSave.Game
             {
                 try
                 {
-                    var nodes = Encoding.UTF8.GetString(weatherBytes).ParseJsonTo<WeatherNode[]>();
-                    if (nodes == null || nodes.Length == 0)
+                    var nodes = GameJson.ReadArray<WeatherNode>(weatherBytes);
+                    if (nodes.Count == 0 || nodes.Contains(null))
                     {
                         problems.Add("weather nodes parse to nothing");
                     }
@@ -184,7 +180,8 @@ namespace SPSave.Game
             public int Profiles;
             public ProfileDescriptor Player;
             public RaidState State;
-            public Newtonsoft.Json.Linq.JArray Loot;
+            /// <summary>Each world loot entry as JSON text.</summary>
+            public List<string> Loot;
         }
 
         internal static Parsed ParseOffMainThread(Dictionary<string, byte[]> sections)
@@ -219,11 +216,8 @@ namespace SPSave.Game
             {
                 try
                 {
-                    // Plain JSON tokens, no converters (those build items). Dates stay strings, as in the file.
-                    using (var reader = new JsonTextReader(new System.IO.StringReader(Encoding.UTF8.GetString(lootBytes))) { DateParseHandling = DateParseHandling.None })
-                    {
-                        parsed.Loot = Newtonsoft.Json.Linq.JArray.Load(reader);
-                    }
+                    // Text only: reading an entry builds its items.
+                    parsed.Loot = GameJson.Split(lootBytes);
                 }
                 catch (Exception e)
                 {
@@ -239,7 +233,7 @@ namespace SPSave.Game
             {
                 try
                 {
-                    parsed.State = JsonConvert.DeserializeObject<RaidState>(Encoding.UTF8.GetString(stateBytes));
+                    parsed.State = SaveJson.Read<RaidState>(stateBytes);
                     if (parsed.State == null)
                     {
                         problems.Add($"{RaidCapture.StateSection} parses to nothing");
@@ -262,8 +256,8 @@ namespace SPSave.Game
             {
                 try
                 {
-                    var nodes = Encoding.UTF8.GetString(weatherBytes).ParseJsonTo<WeatherNode[]>();
-                    if (nodes == null || nodes.Length == 0)
+                    var nodes = GameJson.ReadArray<WeatherNode>(weatherBytes);
+                    if (nodes.Count == 0 || nodes.Contains(null))
                     {
                         problems.Add("weather nodes parse to nothing");
                     }
@@ -276,22 +270,16 @@ namespace SPSave.Game
             return parsed;
         }
 
-        /// <summary>The serializer WorldLoot.Read uses (JsonConvert with the game's converters), for one entry at a time.</summary>
-        internal static JsonSerializer LootSerializer()
-        {
-            return JsonSerializer.Create(new JsonSerializerSettings { Converters = EftJsonConverters.Converters });
-        }
-
         /// <summary>One world loot entry read back as WorldLoot.Read would (builds its items: main thread only).</summary>
-        internal static void ReadLootEntry(Newtonsoft.Json.Linq.JToken token, JsonSerializer serializer, HashSet<string> ids, ref int corpses)
+        internal static void ReadLootEntry(string json, HashSet<string> ids, ref int corpses)
         {
-            var entry = token.ToObject<JsonType.JsonLootItem>(serializer);
+            var entry = GameJson.Read<JsonType.JsonLootItem>(json);
             if (entry == null)
             {
                 return;
             }
             RaidCapture.AddIds(entry.Item, ids);
-            if (entry is JsonType.JsonCorpse)
+            if (entry.TryCast<JsonType.JsonCorpse>() != null)
             {
                 corpses++;
             }
@@ -309,7 +297,7 @@ namespace SPSave.Game
                 {
                     return;
                 }
-                CheckWaves(JsonConvert.DeserializeObject<RaidState>(Encoding.UTF8.GetString(stateBytes)));
+                CheckWaves(SaveJson.Read<RaidState>(stateBytes));
             }
             catch (Exception e)
             {
@@ -348,8 +336,8 @@ namespace SPSave.Game
         {
             var container = item.CurrentAddress?.Container;
             var parent = container?.ParentItem;
-            return $"{item.Id} {item.TemplateId} '{item.ShortName}' ({item.GetType().Name}) in '{container?.ID}' " +
-                   $"({container?.GetType().Name}) of {parent?.TemplateId} '{parent?.ShortName}' ({parent?.GetType().Name})";
+            return $"{item.Id} {item.TemplateId} '{item.ShortName}' in '{container?.ID}' " +
+                   $"of {parent?.TemplateId} '{parent?.ShortName}'";
         }
 
         private static void TryParse<T>(Dictionary<string, byte[]> sections, string name, List<string> problems)
@@ -361,7 +349,7 @@ namespace SPSave.Game
             }
             try
             {
-                if (JsonConvert.DeserializeObject<T>(Encoding.UTF8.GetString(bytes)) == null)
+                if (SaveJson.Read<T>(bytes) == null)
                 {
                     problems.Add($"{name} parses to nothing");
                 }

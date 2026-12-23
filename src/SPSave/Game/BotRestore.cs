@@ -1,9 +1,8 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
-using System.Threading.Tasks;
 using EFT;
+using SPTushonka.Reflection.Il2Cpp;
 using UnityEngine;
 
 namespace SPSave.Game
@@ -32,7 +31,8 @@ namespace SPSave.Game
             }
             var controller = game?.BotsController;
             var spawner = controller?.BotSpawner;
-            if (!(spawner?._botCreator is BotCreatorClient creator))
+            var creator = spawner?._botCreator?.TryCast<BotCreatorClient>();
+            if (creator == null)
             {
                 return "bots NOT restored: no bot spawner";
             }
@@ -41,7 +41,6 @@ namespace SPSave.Game
             var groups = new Dictionary<int, BotsGroup>();
             int started = 0, missing = 0, failed = 0;
             // Bosses first, as the game spawns them before their followers.
-            var pitSpawns = 0;
             var btrGunners = 0;
             foreach (var saved in bots.OrderByDescending(b => b.Boss))
             {
@@ -50,12 +49,6 @@ namespace SPSave.Game
                 {
                     Plugin.Log.LogInfo($"BTR gunner {saved.ProfileId} in the save left out: the BTR doesn't come back.");
                     btrGunners++;
-                    continue;
-                }
-                // Pit FireTeam squadmates and boss allies are spawned by Pit FireTeam itself (PitFireTeamCompat.PrepareResume).
-                if (PitFireTeamCompat.SpawnedByPit(state, saved.ProfileId))
-                {
-                    pitSpawns++;
                     continue;
                 }
                 if (!ResumeSession.BotProfiles.TryGetValue(saved.ProfileId, out var profile))
@@ -70,15 +63,10 @@ namespace SPSave.Game
                                ?? spawner.GetClosestZone(position, out _);
                     var corePoint = controller.CoversData.GetClosest(position).CorePointInGame.Id;
                     var current = saved;
-                    PitFireTeamCompat.MarkRecruit(state, saved.ProfileId);
                     spawner._inSpawnProcess++;
-                    var task = creator.ActivateBot(profile, new PositionNote(position, corePoint, isUsed: true), zone, shallBeGroup: false,
-                        (bot, botZone) => GroupFor(spawner, bot, botZone, current, groups, sizes),
-                        bot =>
-                        {
-                            Activated(spawner, bot, current);
-                            PitFireTeamCompat.RejoinRecruit(state, bot);
-                        },
+                    var task = creator.ActivateBot(profile, new PositionNote(position, corePoint, isUsed: true), zone, new BotSpawnBossAndGroupParams { IsBoss = false, ShallBeGroup = false },
+                        (bot, botZone, _) => GroupFor(spawner, bot, botZone, current, groups, sizes),
+                        bot => Activated(spawner, bot, current),
                         spawner.GetCancelToken());
                     Watch(task, saved.ProfileId);
                     started++;
@@ -89,29 +77,27 @@ namespace SPSave.Game
                     Plugin.Log.LogError($"Restoring bot {saved.ProfileId} ({saved.Role}) failed: {e}");
                 }
             }
-            return $"{started}/{bots.Count - pitSpawns - btrGunners} bots spawning" + (btrGunners > 0 ? " (BTR gunner left out)" : "") + (pitSpawns > 0 ? $" ({pitSpawns} more by Pit FireTeam)" : "") + (missing > 0 ? $", {missing} without a profile" : "") + (failed > 0 ? $", {failed} FAILED" : "");
+            return $"{started}/{bots.Count - btrGunners} bots spawning" + (btrGunners > 0 ? " (BTR gunner left out)" : "") + (missing > 0 ? $", {missing} without a profile" : "") + (failed > 0 ? $", {failed} FAILED" : "");
         }
 
         private static BotsGroup GroupFor(BotSpawner spawner, BotOwner bot, BotZone zone, BotState saved,
             Dictionary<int, BotsGroup> groups, Dictionary<int, int> sizes)
         {
             // Normal spawns have this before PreActivate; parts of the game read it.
-            bot.SpawnProfileData = ProfileData(bot.Profile);
+            bot.SpawnProfileData = ProfileData(bot.Profile).Cast<IGetProfileData>();
             var role = bot.Profile.Info.Settings.Role;
             var side = bot.Profile.Info.Side;
             var bossGroup = role.IsBoss() || role.IsFollower() || side == EPlayerSide.Usec || side == EPlayerSide.Bear;
             if (!bossGroup || saved.Group == 0)
             {
-                return spawner.GetGroupAndSetEnemies(bot, zone);
+                return spawner.GetGroupAndSetEnemies(bot, zone, new BotSpawnBossAndGroupParams { IsBoss = false, ShallBeGroup = false });
             }
             if (groups.TryGetValue(saved.Group, out var group))
             {
-                spawner.SetBotAsEnemy(bot);
                 return group;
             }
-            var enemies = spawner.GetBotEnemiesList(bot).ToList();
-            spawner.SetBotAsEnemy(bot);
-            group = new BotsGroup(zone, spawner.BotGame, bot, enemies, spawner._deadBodiesController, spawner._allPlayers, forBoss: true);
+            // 1.3.5's constructor works out the group's enemies itself (GetGroupAndSetEnemies sets none either).
+            group = new BotsGroup(zone, spawner.BotGame, bot, spawner._deadBodiesController, forBoss: true);
             // The saved target, not the survivors: ORBIT sizes its squad from it, and the game's IsFull follows it.
             group.TargetMembersCount = saved.GroupTarget > 0 ? saved.GroupTarget : sizes.TryGetValue(saved.Group, out var size) ? size : 1;
             spawner.Groups.Add(zone, side, group, isBossOrFollower: true);
@@ -121,14 +107,14 @@ namespace SPSave.Game
 
         private static void Activated(BotSpawner spawner, BotOwner bot, BotState saved)
         {
-            spawner.ActivateBotCallback(bot, new BotCreationData(ProfileData(bot.Profile)), null, false, new Stopwatch());
+            spawner.ActivateBotCallback(bot, new BotCreationData(ProfileData(bot.Profile).Cast<IGetProfileData>()), null, false, new Il2CppSystem.Diagnostics.Stopwatch());
             var player = bot.GetPlayer;
             var notes = new List<string>();
             try
             {
                 if (saved.Rotation != null && saved.Rotation.Length == 2)
                 {
-                    player.Rotation = new Vector2(saved.Rotation[0], saved.Rotation[1]);
+                    player.Rotation = new Vector2 { x = saved.Rotation[0], y = saved.Rotation[1] };
                 }
                 player.MovementContext.SetPoseLevel(saved.PoseLevel, force: true);
                 notes.Add(RaidRestore.RestoreEffects(player.ActiveHealthController, saved.Effects));
@@ -137,10 +123,6 @@ namespace SPSave.Game
                     bot.Boss.SetBoss(saved.FollowersTarget);
                     notes.Add($"boss of {saved.FollowersTarget}");
                 }
-                if ((player.Side == EPlayerSide.Usec || player.Side == EPlayerSide.Bear) && AbpsCompat.AddPmc(player))
-                {
-                    notes.Add("known to ABPS");
-                }
             }
             catch (Exception e)
             {
@@ -148,26 +130,31 @@ namespace SPSave.Game
             }
             var health = player.HealthController;
             Plugin.Log.LogInfo($"Bot back: {player.Profile.Nickname} {saved.ProfileId} ({saved.Role}, group {saved.Group}) at {player.Position} " +
-                               $"(saved {Vec3(saved.Position)}), hp {health?.GetBodyPartHealth(EBodyPart.Common).Current:F0}, " +
-                               // SAIN hasn't activated the bot yet here; "SAIN personality kept" follows when it does.
-                               $"saved SAIN personality {saved.Personality ?? "-"}" +
+                               $"(saved {Vec3(saved.Position)}), hp {health?.GetBodyPartHealth(EBodyPart.Common).Current:F0}" +
                                (notes.Count > 0 ? "; " + string.Join(", ", notes.Where(n => !string.IsNullOrEmpty(n))) : ""));
         }
 
         private static GetProfileDataParams ProfileData(Profile profile)
         {
             var settings = profile.Info.Settings;
-            return new GetProfileDataParams(profile.Info.Side, settings.Role, settings.BotDifficulty, 0f);
+            return new GetProfileDataParams(profile.Info.Side, settings.Role, settings.BotDifficulty, 0f, null, false);
         }
 
-        private static void Watch(Task task, string profileId)
+        private static async void Watch(Il2CppSystem.Threading.Tasks.Task task, string profileId)
         {
-            task.ContinueWith(t => Plugin.Log.LogError($"Restoring bot {profileId} failed: {t.Exception}"), TaskContinuationOptions.OnlyOnFaulted);
+            try
+            {
+                await task.AsManaged().ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogError($"Restoring bot {profileId} failed: {e}");
+            }
         }
 
         private static Vector3 Vec3(float[] v)
         {
-            return v != null && v.Length == 3 ? new Vector3(v[0], v[1], v[2]) : Vector3.zero;
+            return v != null && v.Length == 3 ? new Vector3 { x = v[0], y = v[1], z = v[2] } : new Vector3();
         }
     }
 }

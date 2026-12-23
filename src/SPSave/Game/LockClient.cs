@@ -1,15 +1,16 @@
 using System;
-using Newtonsoft.Json;
-using SPT.Common.Http;
+using System.Text.Json.Serialization;
+using SPSave.Core;
+using SPTushonka.Common.Http;
 
 namespace SPSave.Game
 {
     /// <summary>The server's view of a waiting save (SPSave server mod, /spsave/status).</summary>
     internal sealed class LockStatus
     {
-        [JsonProperty("locked")] public bool Locked { get; set; }
-        [JsonProperty("map")] public string Map { get; set; }
-        [JsonProperty("serverId")] public string ServerId { get; set; }
+        [JsonPropertyName("locked")] public bool Locked { get; set; }
+        [JsonPropertyName("map")] public string Map { get; set; }
+        [JsonPropertyName("serverId")] public string ServerId { get; set; }
     }
 
     /// <summary>
@@ -22,11 +23,9 @@ namespace SPSave.Game
         internal static bool Lock(Manifest manifest)
         {
             // The raid side as local/start sends it (saves are PMC raids), not manifest.Side (the character's: Usec/Bear).
-            // Raid Review's recording time so far: the server finishes that recording with it if the save is thrown away.
-            var body = JsonConvert.SerializeObject(new
+            var body = SaveJson.WriteText(new
             {
-                map = manifest.Map, side = "Pmc", serverId = manifest.ServerId,
-                raidReviewElapsedMs = RaidReviewCompat.ReadElapsedMs()
+                map = manifest.Map, side = "Pmc", serverId = manifest.ServerId
             });
             return IsOk(Post("/spsave/lock", body));
         }
@@ -45,7 +44,7 @@ namespace SPSave.Game
             }
             try
             {
-                return JsonConvert.DeserializeObject<LockStatus>(text);
+                return SaveJson.ReadText<LockStatus>(text);
             }
             catch (Exception e)
             {

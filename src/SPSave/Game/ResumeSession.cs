@@ -1,16 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
+using Comfort.Common;
 using EFT;
-using EFT.BinarySerialization;
 using EFT.Communications;
 using EFT.InventoryLogic;
 using EFT.Weather;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using JsonType;
-using Mirror;
-using Newtonsoft.Json;
 using SPSave.Core;
+using SPTushonka.Reflection.Il2Cpp;
 
 namespace SPSave.Game
 {
@@ -40,8 +39,8 @@ namespace SPSave.Game
         internal static Manifest Manifest;
         internal static RaidState State;
         internal static Profile Profile;
-        internal static LootData Loot;
-        internal static WeatherNode[] Weather;
+        internal static List<JsonLootItem> Loot;
+        internal static Il2CppReferenceArray<WeatherNode> Weather;
 
         /// <summary>
         /// Null: a normal resume. Killed or MissingInAction: load the raid and end it that way (ResolveController).
@@ -66,7 +65,7 @@ namespace SPSave.Game
         internal static bool HoldFreshSpawns => Phase != ResumePhase.None && (!WavesRestored || Outcome != null);
 
         internal static bool IsRestoredBot(Profile profile) =>
-            profile != null && profile.Id != null && BotProfiles.TryGetValue(profile.Id, out var restored) && ReferenceEquals(restored, profile);
+            profile != null && profile.Id != null && BotProfiles.TryGetValue(profile.Id, out var restored) && Il2CppHelpers.Same(restored, profile);
 
         /// <summary>Found-in-raid flags of every saved world item, by reference: GameWorld.SpawnLoot(initial) sets them all.</summary>
         private static readonly Dictionary<Item, bool> FoundInRaid = new Dictionary<Item, bool>();
@@ -76,6 +75,7 @@ namespace SPSave.Game
 
         internal static void TryBegin(TarkovApplication app)
         {
+            SavedRaidMenu.Forget();
             var requested = Requested;
             Requested = null;
             Reset();
@@ -94,7 +94,7 @@ namespace SPSave.Game
         private static void Begin(TarkovApplication app, ResolveOutcome? requested)
         {
             var raid = app._raidSettings;
-            var session = app.Session as ClientBackendSession;
+            var session = app.Session?.TryCast<ClientBackendSession>();
             var current = session?.Profile;
             if (raid == null || current == null || raid.Side != ESideType.Pmc)
             {
@@ -135,18 +135,21 @@ namespace SPSave.Game
             }
 
             var state = Parse<RaidState>(sections, RaidCapture.StateSection);
-            var playerSection = sections.ContainsKey(RaidCapture.PlayerJsonSection) ? RaidCapture.PlayerJsonSection : RaidCapture.PlayerSection;
-            var descriptor = ProfileCodec.Read(playerSection, sections[playerSection]);
+            if (!sections.TryGetValue(RaidCapture.PlayerJsonSection, out var playerBytes))
+            {
+                throw new InvalidOperationException("Save has no player profile.");
+            }
+            var descriptor = ProfileCodec.Read(RaidCapture.PlayerJsonSection, playerBytes);
             var profile = new Profile(descriptor);
             var firAmmo = AmmoFoundInRaid.Ids(state);
             AmmoFoundInRaid.Log("Profile rebuilt from the save", AmmoFoundInRaid.Apply(AmmoFoundInRaid.ItemsOf(profile), firAmmo));
             RaidCapture.CheckInventory("Profile rebuilt from the save", state.Player?.Items, profile);
             var loot = WorldLoot.Read(sections);
             AmmoFoundInRaid.Log("World loot rebuilt from the save", AmmoFoundInRaid.Apply(AmmoFoundInRaid.ItemsOf(loot), firAmmo));
-            WeatherNode[] weather = null;
+            Il2CppReferenceArray<WeatherNode> weather = null;
             if (sections.TryGetValue(RaidCapture.WeatherSection, out var weatherBytes))
             {
-                weather = Encoding.UTF8.GetString(weatherBytes).ParseJsonTo<WeatherNode[]>();
+                weather = GameJson.ReadArray<WeatherNode>(weatherBytes).ToArray();
             }
 
             // Living bots. One that can't be rebuilt is left out of the resume rather than stopping it.
@@ -172,16 +175,9 @@ namespace SPSave.Game
             FoundInRaid.Clear();
             foreach (var entry in loot)
             {
-                if (entry.Item is ContainerCollection collection)
+                foreach (var item in Il2CppHelpers.WithContents(entry.Item))
                 {
-                    foreach (var item in collection.GetAllItemsFromCollection())
-                    {
-                        FoundInRaid[item] = item.SpawnedInSession;
-                    }
-                }
-                else if (entry.Item != null)
-                {
-                    FoundInRaid[entry.Item] = entry.Item.SpawnedInSession;
+                    FoundInRaid[item] = item.SpawnedInSession;
                 }
             }
 
@@ -194,13 +190,6 @@ namespace SPSave.Game
             foreach (var pair in botProfiles)
             {
                 BotProfiles[pair.Key] = pair.Value;
-            }
-            foreach (var bot in state.Bots)
-            {
-                if (!string.IsNullOrEmpty(bot.Personality) && BotProfiles.ContainsKey(bot.ProfileId))
-                {
-                    SainCompat.Pinned[bot.ProfileId] = bot.Personality;
-                }
             }
             var outcome = ResolveRule.Choose(manifest.ResolveAs, requested);
             Outcome = outcome == null ? (ExitStatus?)null
@@ -226,27 +215,54 @@ namespace SPSave.Game
         internal static List<ResourceKey> CorpseBundles()
         {
             var keys = new List<ResourceKey>();
-            var solver = Comfort.Common.Singleton<CustomizationSolver>.Instance;
+            var solver = Singleton<CustomizationSolver>.Instance;
             if (solver == null || Loot == null)
             {
                 return keys;
             }
-            foreach (var corpse in Loot.OfType<JsonCorpse>())
+            foreach (var entry in Loot)
             {
-                if (corpse.Customization == null)
+                var customization = entry.TryCast<JsonCorpse>()?.Customization;
+                foreach (var part in PartsWithModel(customization, solver))
                 {
-                    continue;
-                }
-                foreach (var part in corpse.Customization.GetPartsWithVisual())
-                {
-                    var key = solver.GetBundle(part.Value);
-                    if (key != null && !string.IsNullOrEmpty(key.path))
+                    if (!string.IsNullOrEmpty(part.Bundle.path))
                     {
-                        keys.Add(key);
+                        keys.Add(part.Bundle);
                     }
                 }
             }
             return keys;
+        }
+
+        internal struct ModelPart
+        {
+            public EBodyModelPart Part;
+            public MongoID Id;
+            public ResourceKey Bundle;
+        }
+
+        /// <summary>The entries of a customization that have a model to load. The Voice entry has none.</summary>
+        internal static List<ModelPart> PartsWithModel(BodyCustomization customization, CustomizationSolver solver)
+        {
+            var parts = new List<ModelPart>();
+            if (customization == null || solver == null)
+            {
+                return parts;
+            }
+            foreach (var part in Enum.GetValues<EBodyModelPart>())
+            {
+                if (!customization.ContainsKey(part))
+                {
+                    continue;
+                }
+                var id = customization[part];
+                var bundle = solver.GetBundle(id);
+                if (bundle != null)
+                {
+                    parts.Add(new ModelPart { Part = part, Id = id, Bundle = bundle });
+                }
+            }
+            return parts;
         }
 
         /// <summary>After GameWorld.SpawnLoot(initial: true) marked everything found in raid: put the saved flags back.</summary>
@@ -266,9 +282,7 @@ namespace SPSave.Game
         }
 
         /// <summary>
-        /// The player took control: the save's data is done with, but restored bots' personalities and profiles stay
-        /// until the next raid. SAIN sets a bot's personality when it activates and again on preset changes, which can
-        /// come after Ready (the 0.3.0 test cleared them here, so the pins were gone when SAIN asked).
+        /// The player took control: the save's data is done with, but restored bots' profiles stay until the next raid.
         /// </summary>
         internal static void GoLive()
         {
@@ -295,21 +309,19 @@ namespace SPSave.Game
             Weather = null;
             BotProfiles.Clear();
             WavesRestored = false;
-            SainCompat.Pinned.Clear();
-            SainCompat.Logged.Clear();
             FreshSpawnGate.Reset();
             FoundInRaid.Clear();
         }
 
         /// <summary>Gear, heads and clothing of every saved living bot; a normal spawn loads them with the bot's profile.</summary>
-        internal static IEnumerable<ResourceKey> BotBundles()
+        internal static List<ResourceKey> BotBundles()
         {
             if (Outcome != null)
             {
                 // Ending the raid: no bots come back (RaidRestore), so none of their gear is needed.
                 return new List<ResourceKey>();
             }
-            return BotProfiles.Values.SelectMany(bot => bot.GetAllPrefabPaths()).ToList();
+            return BotProfiles.Values.SelectMany(bot => bot.GetAllPrefabPaths(false).ToManagedList()).ToList();
         }
 
         private static T Parse<T>(Dictionary<string, byte[]> sections, string name)
@@ -318,7 +330,7 @@ namespace SPSave.Game
             {
                 throw new InvalidOperationException($"Save has no {name}.");
             }
-            return JsonConvert.DeserializeObject<T>(Encoding.UTF8.GetString(bytes))
+            return SaveJson.Read<T>(bytes)
                    ?? throw new InvalidOperationException($"{name} is empty.");
         }
     }

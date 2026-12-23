@@ -2,12 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
-using System.Text;
 using Comfort.Common;
 using EFT;
 using HarmonyLib;
+using Il2CppInterop.Runtime.InteropTypes;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using SPSave.Core;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Il2Cpp;
+using SPTushonka.Reflection.Patching;
 using UnityEngine;
 
 namespace SPSave.Game
@@ -15,18 +17,11 @@ namespace SPSave.Game
     /// <summary>
     /// Spawn waves across a save. Capture reads the live scenarios; a resume rebuilds the boss scenario from the saved
     /// waves and replaces the old-style waves, both trimmed by Core.WaveTrim, right after LocalGame.Create built them
-    /// (its ModifySettings and smethod_8 adjust waves in place, so saved waves must not pass through them again).
+    /// (it adjusts the waves in place, so saved waves must not pass through it again).
     /// The saved waves also stand in for the server's: ABPS regenerates its PMC and scav waves on a server restart.
     /// </summary>
     internal static class Waves
     {
-        private static readonly AccessTools.FieldRef<LocalGame, BossSpawnScenario> BossScenario =
-            AccessTools.FieldRefAccess<LocalGame, BossSpawnScenario>("_bossSpawnScenario");
-        private static readonly AccessTools.FieldRef<LocalGame, WavesSpawnScenario> OldScenario =
-            AccessTools.FieldRefAccess<LocalGame, WavesSpawnScenario>("_wavesSpawnScenario");
-        private static readonly AccessTools.FieldRef<WavesSpawnScenario, List<TimerManager.ITimer>> OldTimers =
-            AccessTools.FieldRefAccess<WavesSpawnScenario, List<TimerManager.ITimer>>("Timers");
-
         /// <summary>
         /// On a resume, when the raid timer starts (it starts at the saved time played): push the wave timers back by
         /// the time between their scenario's Run and now. Restored waves hold what was left of them counted from the
@@ -36,50 +31,70 @@ namespace SPSave.Game
         /// </summary>
         internal static void AlignToRaidClock()
         {
-            if (!(Singleton<AbstractGame>.Instance is LocalGame game))
+            var game = Singleton<AbstractGame>.Instance?.TryCast<LocalGame>();
+            if (game == null)
             {
                 return;
             }
             var notes = new List<string>();
-            var boss = BossScenario(game);
+            var boss = game._bossSpawnScenario;
             if (boss != null && BossRunAt >= 0f)
             {
                 var gap = Time.time - BossRunAt;
-                foreach (var timer in boss.Timers.ToList())
-                {
-                    timer.Restart(timer.EndTime + gap);
-                }
-                foreach (var wave in boss.BossSpawnWaves ?? new BossLocationSpawn[0])
+                var timers = Shift(boss.Timers, gap);
+                foreach (var wave in List(boss.BossSpawnWaves))
                 {
                     if (wave.Time > 0f && !wave.Activated)
                     {
                         wave.Time += gap;
                     }
                 }
-                notes.Add($"{boss.Timers.Count} boss wave timers +{gap:F1} s");
+                notes.Add($"{timers} boss wave timers +{gap:F1} s");
             }
-            var old = OldScenario(game);
+            var old = game._wavesSpawnScenario;
             if (old != null && old.Enabled && OldRunAt >= 0f)
             {
                 var gap = Time.time - OldRunAt;
-                var timers = OldTimers(old) ?? new List<TimerManager.ITimer>();
-                foreach (var timer in timers.ToList())
-                {
-                    timer.Restart(timer.EndTime + gap);
-                }
-                foreach (var wave in old.SpawnWaves ?? new SpawnWave[0])
+                var timers = Shift(old.Timers, gap);
+                foreach (var wave in List(old.SpawnWaves))
                 {
                     if (wave.Time >= 0f)
                     {
                         wave.Time += gap;
                     }
                 }
-                notes.Add($"{timers.Count} old-style wave timers +{gap:F1} s");
+                notes.Add($"{timers} old-style wave timers +{gap:F1} s");
             }
             if (notes.Count > 0)
             {
                 Plugin.Log.LogInfo("Wave timers aligned to the raid clock (loading time): " + string.Join("; ", notes) + ".");
             }
+        }
+
+        private static int Shift(Il2CppSystem.Collections.Generic.List<TimerManager.ITimer> live, float gap)
+        {
+            // A copy: Restart re-queues the timer, which may touch the list it came from.
+            var timers = new List<TimerManager.ITimer>();
+            for (var i = 0; i < (live?.Count ?? 0); i++)
+            {
+                timers.Add(live[i]);
+            }
+            foreach (var timer in timers)
+            {
+                timer.Restart(timer.EndTime + gap);
+            }
+            return timers.Count;
+        }
+
+        /// <summary>A game array as a managed list; empty when it is null.</summary>
+        private static List<T> List<T>(Il2CppReferenceArray<T> array) where T : Il2CppObjectBase
+        {
+            var list = new List<T>();
+            for (var i = 0; i < (array?.Length ?? 0); i++)
+            {
+                list.Add(array[i]);
+            }
+            return list;
         }
 
         /// <summary>
@@ -89,27 +104,25 @@ namespace SPSave.Game
         internal static float BossRunAt = -1f;
         internal static float OldRunAt = -1f;
 
-        /// <summary>AlignToRaidClock ran for this raid (GameTimer.Start may run more than once).</summary>
-        internal static bool Aligned;
-
         internal static WavesState Capture()
         {
-            var state = new WavesState { AbpsBotsSpawnedPerPlayer = AbpsCompat.ReadSpawnedPerPlayer() };
-            if (!(Singleton<AbstractGame>.Instance is LocalGame game))
+            var state = new WavesState();
+            var game = Singleton<AbstractGame>.Instance?.TryCast<LocalGame>();
+            if (game == null)
             {
                 return state;
             }
-            var boss = BossScenario(game);
+            var boss = game._bossSpawnScenario;
             if (boss?.BossSpawnWaves != null && BossRunAt >= 0f)
             {
                 state.BossElapsed = Time.time - BossRunAt;
-                state.Boss = boss.BossSpawnWaves.Select(Save).ToList();
+                state.Boss = List(boss.BossSpawnWaves).Select(Save).ToList();
             }
-            var old = OldScenario(game);
+            var old = game._wavesSpawnScenario;
             if (old != null && old.Enabled && old.SpawnWaves != null && OldRunAt >= 0f)
             {
                 state.OldElapsed = Time.time - OldRunAt;
-                state.Old = old.SpawnWaves.Select(w => new OldWaveState
+                state.Old = List(old.SpawnWaves).Select(w => new OldWaveState
                 {
                     Time = w.Time,
                     BotsCount = w.BotsCount,
@@ -119,6 +132,7 @@ namespace SPSave.Game
                     Side = w.Side,
                     IsPlayers = w.IsPlayers,
                     ChanceGroup = w.ChanceGroup,
+                    WithCheckMinMax = w.WithCheckMinMax,
                     KeepZoneOnSpawn = w.KeepZoneOnSpawn
                 }).ToList();
             }
@@ -144,12 +158,12 @@ namespace SPSave.Game
                 IgnoreMaxBots = w.IgnoreMaxBots,
                 ForceSpawn = w.ForceSpawn,
                 DependKarma = w.DependKarma,
-                PerfectPos = w.PerfectPos is Vector3 p ? new[] { p.x, p.y, p.z } : null,
-                Supports = w.Supports?.Select(s => new SupportState
+                PerfectPos = w.PerfectPos != null && w.PerfectPos.HasValue ? new[] { w.PerfectPos.Value.x, w.PerfectPos.Value.y, w.PerfectPos.Value.z } : null,
+                Supports = w.Supports == null ? null : List(w.Supports).Select(s => new SupportState
                 {
                     BossEscortType = s.BossEscortType,
                     BossEscortAmount = s.BossEscortAmount,
-                    BossEscortDifficult = s.BossEscortDifficult
+                    BossEscortDifficult = s.BossEscortDifficult == null ? null : (string[])s.BossEscortDifficult
                 }).ToList(),
                 ShowOnTarkovMap = w.ShowOnTarkovMap,
                 ShowOnTarkovMapPvE = w.ShowOnTarkovMapPvE,
@@ -162,7 +176,7 @@ namespace SPSave.Game
 
         private static BossLocationSpawn Load(BossWaveState s, float time)
         {
-            return new BossLocationSpawn
+            var wave = new BossLocationSpawn
             {
                 BossName = s.BossName ?? "",
                 BossChance = s.BossChance,
@@ -179,7 +193,6 @@ namespace SPSave.Game
                 IgnoreMaxBots = s.IgnoreMaxBots,
                 ForceSpawn = s.ForceSpawn,
                 DependKarma = s.DependKarma,
-                PerfectPos = s.PerfectPos != null && s.PerfectPos.Length == 3 ? new Vector3(s.PerfectPos[0], s.PerfectPos[1], s.PerfectPos[2]) : (Vector3?)null,
                 Supports = s.Supports?.Select(x => new WildSpawnSupports
                 {
                     BossEscortType = x.BossEscortType,
@@ -189,6 +202,11 @@ namespace SPSave.Game
                 ShowOnTarkovMap = s.ShowOnTarkovMap,
                 ShowOnTarkovMapPvE = s.ShowOnTarkovMapPvE
             };
+            if (s.PerfectPos != null && s.PerfectPos.Length == 3)
+            {
+                wave.PerfectPos = new Il2CppSystem.Nullable<Vector3>(new Vector3 { x = s.PerfectPos[0], y = s.PerfectPos[1], z = s.PerfectPos[2] });
+            }
+            return wave;
         }
 
         /// <summary>After LocalGame.Create on a resume: swap in the saved waves. Returns false if the save has none.</summary>
@@ -201,7 +219,7 @@ namespace SPSave.Game
             }
             var notes = new List<string>();
 
-            var boss = BossScenario(game);
+            var boss = game._bossSpawnScenario;
             if (boss != null && saved.BossElapsed >= 0f && saved.Boss != null && saved.Boss.All(w => !string.IsNullOrEmpty(w.BossName)))
             {
                 var keptStates = new List<BossWaveState>();
@@ -228,7 +246,7 @@ namespace SPSave.Game
                     }
                     kept[i].EscortCount = keptStates[i].EscortCount;
                 }
-                BossScenario(game) = scenario;
+                game._bossSpawnScenario = scenario;
                 notes.Add($"{kept.Count}/{saved.Boss.Count} boss waves to come" +
                           (kept.Count > 0 ? $" (next {kept.Where(w => w.Time > 0f).Select(w => (float?)w.Time).Min():F0} s: " +
                                             string.Join(", ", kept.OrderBy(w => w.Time).Take(4).Select(w => $"{w.BossType}@{w.Time:F0}")) + ")" : ""));
@@ -238,12 +256,12 @@ namespace SPSave.Game
                 // No usable boss waves in the save: an empty scenario, so none fire again from zero.
                 if (boss != null)
                 {
-                    BossScenario(game) = BossSpawnScenario.Create(Array.Empty<BossLocationSpawn>(), boss._spawnBossAction);
+                    game._bossSpawnScenario = BossSpawnScenario.Create(Array.Empty<BossLocationSpawn>(), boss._spawnBossAction);
                 }
                 notes.Add("no boss waves saved: none this raid");
             }
 
-            var old = OldScenario(game);
+            var old = game._wavesSpawnScenario;
             if (old != null && old.Enabled)
             {
                 var waves = saved.OldElapsed < 0f ? new SpawnWave[0] : saved.Old
@@ -259,6 +277,7 @@ namespace SPSave.Game
                         Side = x.w.Side,
                         IsPlayers = x.w.IsPlayers,
                         ChanceGroup = x.w.ChanceGroup,
+                        WithCheckMinMax = x.w.WithCheckMinMax,
                         KeepZoneOnSpawn = x.w.KeepZoneOnSpawn
                     })
                     .OrderBy(w => w.Time)
@@ -276,17 +295,17 @@ namespace SPSave.Game
     /// Records when each wave scenario runs: the one piece of wave state the game doesn't keep (timers count from it).
     /// One float per raid, at raid start; nothing per frame.
     /// </summary>
-    internal sealed class BossRunPatch : ModulePatch
+    internal sealed class BossRunPatch : SavePatch
     {
-        protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(BossSpawnScenario), nameof(BossSpawnScenario.Run));
+        protected override MethodBase GetTargetMethod() => AccessTools.DeclaredMethod(typeof(BossSpawnScenario), nameof(BossSpawnScenario.Run));
 
         [PatchPrefix]
         private static void Prefix() => Waves.BossRunAt = Time.time;
     }
 
-    internal sealed class OldWavesRunPatch : ModulePatch
+    internal sealed class OldWavesRunPatch : SavePatch
     {
-        protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(WavesSpawnScenario), nameof(WavesSpawnScenario.Run));
+        protected override MethodBase GetTargetMethod() => AccessTools.DeclaredMethod(typeof(WavesSpawnScenario), nameof(WavesSpawnScenario.Run));
 
         /// <summary>LocalGame runs BeforeGameStarted (start waves only, no timers), then AfterGameStarted (the timers).</summary>
         [PatchPrefix]
@@ -300,15 +319,14 @@ namespace SPSave.Game
     }
 
     /// <summary>A new raid's scenarios exist: forget the last raid's clock, and on a resume swap in the saved waves.</summary>
-    internal sealed class LocalGameCreatePatch : ModulePatch
+    internal sealed class LocalGameCreatePatch : SavePatch
     {
-        protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(LocalGame), nameof(LocalGame.Create));
+        protected override MethodBase GetTargetMethod() => AccessTools.DeclaredMethod(typeof(LocalGame), nameof(LocalGame.Create));
 
         [PatchPostfix]
         private static void Postfix(LocalGame __result)
         {
             Waves.BossRunAt = -1f;
-            Waves.Aligned = false;
             Waves.OldRunAt = -1f;
             if (!ResumeSession.Loading || __result == null)
             {
@@ -317,7 +335,6 @@ namespace SPSave.Game
             try
             {
                 ResumeSession.WavesRestored = Waves.Restore(__result, ResumeSession.State?.Waves);
-                BossNotifierCompat.Rebuild(ResumeSession.State?.Waves);
             }
             catch (Exception e)
             {

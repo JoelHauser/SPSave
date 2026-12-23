@@ -1,21 +1,26 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
     SPSave's server mod: the profile lock while a saved raid waits (docs/C3-PLAN.md).
-    dotnet build src\SPSave.Server -c Release -p:SPTPath="H:\SPT4.1.X" [-p:DeployToSPT=true]
+    dotnet build src\SPSave.Server -c Release -p:SPTPath="H:\5PT" [-p:DeployToSPT=true]
   -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>SPSave.Server</AssemblyName>
     <RootNamespace>SPSave.Server</RootNamespace>
-    <Version>1.1.2</Version>
+    <Version>2.0.0</Version>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
     <GenerateDependencyFile>false</GenerateDependencyFile>
-    <SPTPath Condition="'$(SPTPath)' == ''">H:\SPT4.1.X</SPTPath>
+    <SPTPath Condition="'$(SPTPath)' == ''">H:\5PT</SPTPath>
     <SPTRuntime>$(SPTPath)\SPT_Runtime</SPTRuntime>
   </PropertyGroup>
+
+  <!-- Pit FireTeam and Raid Review have no 5.0 version to check these against: kept, not compiled. -->
+  <ItemGroup>
+    <Compile Remove="PitFireTeamLock.cs;RaidReviewContinuation.cs" />
+  </ItemGroup>
 
   <ItemGroup>
     <Reference Include="SPTarkov.Server.Core"><HintPath>$(SPTRuntime)\SPTarkov.Server.Core.dll</HintPath><Private>false</Private></Reference>

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using EFT;
 using EFT.InventoryLogic;
+using JsonType;
 
 namespace SPSave.Game
 {
@@ -21,7 +22,7 @@ namespace SPSave.Game
         {
             foreach (var item in items)
             {
-                if (item is Ammo && item.SpawnedInSession)
+                if (item.TryCast<Ammo>() != null && item.SpawnedInSession)
                 {
                     ids.Add(item.Id);
                 }
@@ -42,7 +43,7 @@ namespace SPSave.Game
             }
             foreach (var item in items)
             {
-                if (!(item is Ammo) || item.SpawnedInSession || !ids.Contains(item.Id))
+                if (item.TryCast<Ammo>() == null || item.SpawnedInSession || !ids.Contains(item.Id))
                 {
                     continue;
                 }
@@ -68,26 +69,13 @@ namespace SPSave.Game
 
         internal static IEnumerable<Item> ItemsOf(Profile profile)
         {
-            return profile?.Inventory?.GetPlayerItems(EPlayerItems.All) ?? Enumerable.Empty<Item>();
+            return Il2CppHelpers.PlayerItems(profile);
         }
 
         /// <summary>Every item in world loot entries, nested contents included.</summary>
-        internal static IEnumerable<Item> ItemsOf(IEnumerable<JsonType.JsonLootItem> loot)
+        internal static IEnumerable<Item> ItemsOf(IEnumerable<JsonLootItem> loot)
         {
-            foreach (var entry in loot)
-            {
-                if (entry.Item is ContainerCollection collection)
-                {
-                    foreach (var item in collection.GetAllItemsFromCollection())
-                    {
-                        yield return item;
-                    }
-                }
-                else if (entry.Item != null)
-                {
-                    yield return entry.Item;
-                }
-            }
+            return loot.SelectMany(entry => Il2CppHelpers.WithContents(entry.Item));
         }
 
         internal static void Log(string when, (int Set, int Refused) result)

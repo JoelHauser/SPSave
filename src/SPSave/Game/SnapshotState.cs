@@ -4,7 +4,7 @@ namespace SPSave.Game
 {
     // The mod's own part of a save, written as state.json. Engine-owned data (profiles, world loot) is stored in the
     // game's binary formats in separate sections; see RaidCapture. Plain arrays instead of Unity vectors keep this
-    // serializable with stock Newtonsoft and readable in a text editor.
+    // serializable with System.Text.Json (Core.SaveJson) and readable in a text editor.
 
     public sealed class Manifest
     {
@@ -131,6 +131,7 @@ namespace SPSave.Game
         public EFT.EPlayerSide Side;
         public bool IsPlayers;
         public float ChanceGroup;
+        public bool WithCheckMinMax;
         public bool KeepZoneOnSpawn;
     }
 

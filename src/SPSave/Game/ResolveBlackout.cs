@@ -1,9 +1,11 @@
 using System;
 using System.Collections;
 using System.Reflection;
+using Comfort.Common;
 using EFT.UI;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Il2Cpp;
+using SPTushonka.Reflection.Patching;
 using UnityEngine;
 
 namespace SPSave.Game
@@ -23,13 +25,6 @@ namespace SPSave.Game
     {
         internal static bool Holding { get; private set; }
 
-        private static readonly FieldInfo FadeCoroutine = AccessTools.Field(typeof(PreloaderUI), "_showBlackImageCoroutine");
-
-        internal static void Enable()
-        {
-            new ShowBlackImagePatch().Enable();
-        }
-
         /// <summary>Black now, and any fade already running (the raid start's) is stopped.</summary>
         internal static void Begin()
         {
@@ -39,10 +34,10 @@ namespace SPSave.Game
             {
                 return;
             }
-            if (FadeCoroutine?.GetValue(ui) is Coroutine running)
+            if (ui._showBlackImageCoroutine != null)
             {
-                ui.StopCoroutine(running);
-                FadeCoroutine.SetValue(ui, null);
+                ui.StopCoroutine(ui._showBlackImageCoroutine);
+                ui._showBlackImageCoroutine = null;
             }
             ui.SetBlackImageAlpha(1f);
         }
@@ -52,7 +47,7 @@ namespace SPSave.Game
             Holding = false;
         }
 
-        private static IEnumerator StayBlack(PreloaderUI ui, float to, Action callback)
+        internal static IEnumerator StayBlack(PreloaderUI ui, float to, Il2CppSystem.Action callback)
         {
             ui.SetBlackImageAlpha(1f);
             if (to < 1f)
@@ -70,20 +65,28 @@ namespace SPSave.Game
             Plugin.Log.LogInfo("Raid end taking over from the blackout.");
             callback?.Invoke();
         }
+    }
 
-        private sealed class ShowBlackImagePatch : ModulePatch
+    internal sealed class ShowBlackImagePatch : SavePatch
+    {
+        protected override MethodBase GetTargetMethod() => AccessTools.DeclaredMethod(typeof(PreloaderUI), nameof(PreloaderUI.Co_ShowBlackImage));
+
+        [PatchPrefix]
+        private static bool Prefix(PreloaderUI __instance, float to, Il2CppSystem.Action callback, ref Il2CppSystem.Collections.IEnumerator __result)
         {
-            protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(PreloaderUI), nameof(PreloaderUI.Co_ShowBlackImage));
-
-            [PatchPrefix]
-            private static bool Prefix(PreloaderUI __instance, float to, Action callback, ref IEnumerator __result)
+            if (!ResolveBlackout.Holding)
             {
-                if (!Holding)
-                {
-                    return true;
-                }
-                __result = StayBlack(__instance, to, callback);
+                return true;
+            }
+            try
+            {
+                __result = ResolveBlackout.StayBlack(__instance, to, callback).ToIl2Cpp();
                 return false;
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogError("Keeping the screen black failed: " + e);
+                return true;
             }
         }
     }

@@ -1,11 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
-using EFT;
-using EFT.BinarySerialization;
 using JsonType;
-using Mirror;
 
 namespace SPSave.Game
 {
@@ -16,37 +12,36 @@ namespace SPSave.Game
     ///
     /// Not the binary ItemDescriptor format: that stores a grid by its index in the item's container list
     /// (GridDescriptor.GridNumber), and an item whose live instance has containers its template lacks (a rig on a
-    /// corpse in Joel's game had two) lands in the wrong grid on read-back; Grid.AddItemWithoutRestrictions then
-    /// parks it outside the grid and it is lost. Saves from 0.2.0 builds before this change still read through it.
+    /// corpse had two on 4.1) lands in the wrong grid on read-back and is lost.
     /// </summary>
     internal static class WorldLoot
     {
         public const string JsonSection = "world.loot.json";
-        public const string LegacyBinarySection = "world.loot";
 
-        public static KeyValuePair<string, byte[]> Write(List<JsonLootItem> loot)
+        /// <summary>Builds the loot's items: main thread only.</summary>
+        public static List<JsonLootItem> Read(Dictionary<string, byte[]> sections)
         {
-            return new KeyValuePair<string, byte[]>(JsonSection, Encoding.UTF8.GetBytes(loot.ToArray().ToJson()));
+            if (!sections.TryGetValue(JsonSection, out var json))
+            {
+                throw new InvalidOperationException("Save has no world loot.");
+            }
+            return GameJson.ReadArray<JsonLootItem>(json).Where(entry => entry != null).ToList();
         }
 
-        public static LootData Read(Dictionary<string, byte[]> sections)
+        /// <summary>The list as the game takes it (LocationSettings.Location.Loot).</summary>
+        public static LootData ToLootData(List<JsonLootItem> entries)
         {
-            if (sections.TryGetValue(JsonSection, out var json))
+            var loot = new LootData();
+            foreach (var entry in entries)
             {
-                var entries = Encoding.UTF8.GetString(json).ParseJsonTo<JsonLootItem[]>();
-                return new LootData(entries?.ToList() ?? new List<JsonLootItem>());
+                loot.Add(entry);
             }
-            if (sections.TryGetValue(LegacyBinarySection, out var binary))
-            {
-                var descriptor = new NetworkReader(new ArraySegment<byte>(binary)).ReadEFTLootDataDescriptor();
-                return ItemBinarySerializer.DeserializeLootData(descriptor);
-            }
-            throw new InvalidOperationException("Save has no world loot.");
+            return loot;
         }
 
         public static bool Has(Dictionary<string, byte[]> sections)
         {
-            return sections.ContainsKey(JsonSection) || sections.ContainsKey(LegacyBinarySection);
+            return sections.ContainsKey(JsonSection);
         }
     }
 }

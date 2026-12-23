@@ -1,7 +1,7 @@
 using System;
 using System.Reflection;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 
 namespace SPSave.Game
 {
@@ -15,9 +15,9 @@ namespace SPSave.Game
     /// in the list and OnBotAdd every later one, which is how BotRestore's bots arrive. Their pursuits and crowd spawns
     /// are live state and start fresh, like every restored bot's awareness. Not checked in game (Joel, 2026-11-07).
     /// </summary>
-    internal sealed class ZombieMidSessionPatch : ModulePatch
+    internal sealed class ZombieMidSessionPatch : SavePatch
     {
-        protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(BotHalloweenWithZombies), nameof(BotHalloweenWithZombies.Activate));
+        protected override MethodBase GetTargetMethod() => AccessTools.DeclaredMethod(typeof(BotHalloweenWithZombies), nameof(BotHalloweenWithZombies.Activate));
 
         [PatchPostfix]
         private static void Postfix(BotHalloweenWithZombies __instance)

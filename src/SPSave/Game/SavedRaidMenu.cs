@@ -10,17 +10,18 @@ using EFT.UI.Screens;
 using HarmonyLib;
 using JsonType;
 using SPSave.Core;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Il2Cpp;
+using SPTushonka.Reflection.Patching;
 
 namespace SPSave.Game
 {
     /// <summary>
     /// While a save waits, the main menu is EFT's own "raid in progress" menu (docs/C3-PLAN.md), the one live EFT shows
-    /// for a profile with status Busy. SPT never reaches it, but all of it is stock:
-    /// - TarkovApplication.MainMenu(reconnectAction): with an action, MainMenuShowOperation.ShowMenuScreen shows
-    ///   MainMenuReconnectScreenController (bottom bar disabled; Trade, Hideout, Character and the mode toggle hidden;
-    ///   the warning panel shown; the play button is RECONNECT and calls the action);
-    /// - the action shows ReconnectionScreen (map, level, character, banners) with RECONNECT and LEAVE.
+    /// for a profile with status Busy. SPT never reaches it, but all of it is stock. On 1.3.5 the live game builds it in
+    /// TarkovApplication.AppLoadReconnectScenario, and MainMenuPatch does the same:
+    /// - MainMenuReconnectScreenController (bottom bar disabled; Trade, Hideout, Character and the mode toggle hidden;
+    ///   the warning panel shown; the play button is RECONNECT);
+    /// - its RECONNECT shows ReconnectionScreen (map, level, character, banners) with RECONNECT and LEAVE.
     /// RECONNECT resumes; LEAVE asks in the stock dialog, then ends the raid as MIA (or Killed for a combat save, which
     /// shows only LEAVE). Both start the saved raid through the menu's own Ready handler, like pressing Ready.
     /// Joel: every piece of UI must look like stock EFT; the only text of ours is the Leave question.
@@ -34,7 +35,13 @@ namespace SPSave.Game
         private const string CombatLeaveText =
             "You quit this raid during combat. Leaving ends it: you will be listed as Killed and lose the gear you took in.";
 
-        private static readonly FieldInfo MenuOperationField = AccessTools.Field(typeof(TarkovApplication), "_menuOperation");
+        /// <summary>
+        /// The profile whose menu was last found to have no save waiting. The menu's screen is shown again after every
+        /// other screen, and a save can only appear in a raid: until one starts (Forget), there is nothing to look for.
+        /// </summary>
+        private static string _nothingWaitingFor;
+
+        internal static void Forget() => _nothingWaitingFor = null;
 
         /// <summary>
         /// The save waiting for this profile, after matching it with the server's lock; null if none. Discards a save
@@ -46,12 +53,23 @@ namespace SPSave.Game
             {
                 return null;
             }
+            if (_nothingWaitingFor == profile.Id)
+            {
+                return null;
+            }
+            var manifest = FindWaitingSave(profile);
+            _nothingWaitingFor = manifest == null ? profile.Id : null;
+            return manifest;
+        }
+
+        private static Manifest FindWaitingSave(Profile profile)
+        {
             var path = Plugin.SavePath(profile.Id);
             var sections = SnapshotFile.LoadNewestValid(path, out _, null);
             Manifest manifest = null;
             if (sections != null && sections.TryGetValue(RaidCapture.ManifestSection, out var bytes))
             {
-                manifest = Newtonsoft.Json.JsonConvert.DeserializeObject<Manifest>(System.Text.Encoding.UTF8.GetString(bytes));
+                manifest = SaveJson.Read<Manifest>(bytes);
             }
             if (manifest != null && manifest.ProfileId != profile.Id)
             {
@@ -187,13 +205,8 @@ namespace SPSave.Game
                 LockClient.Unlock();
                 Plugin.Log.LogInfo($"Save from another game build discarded to {retired}; profile unlocked.");
                 controller.CloseScreen();
-                app.MainMenu().ContinueWith(task =>
-                {
-                    if (task.IsFaulted)
-                    {
-                        Plugin.Log.LogError("Reopening the main menu failed: " + task.Exception);
-                    }
-                }, System.Threading.Tasks.TaskScheduler.FromCurrentSynchronizationContext());
+                MonoBehaviourSingleton<PreloaderUI>.Instance.SetMenuTaskBarVisibility(visible: true);
+                app._menuOperation.ShowMenuScreenSync();
             }
             catch (Exception e)
             {
@@ -204,11 +217,11 @@ namespace SPSave.Game
 
         private static System.Collections.Generic.IEnumerable<string> CurrentPlugins()
         {
-            return BepInEx.Bootstrap.Chainloader.PluginInfos.Values.Select(info => info.Metadata.GUID + "@" + info.Metadata.Version);
+            return BepInEx.Unity.IL2CPP.IL2CPPChainloader.Instance.Plugins.Values.Select(info => info.Metadata.GUID + "@" + info.Metadata.Version);
         }
 
         /// <summary>
-        /// The saved raid's map and side, then the menu's own Ready handler (MainMenuShowOperation.method_27: checks,
+        /// The saved raid's map and side, then the menu's own Ready handler (MatchmakerOperation.Ready: checks,
         /// settings, flushing the queue, OnReadyToStartMatching → LocalGameMatching, where the resume hooks in).
         /// Settings as SPT's LoadOfflineRaidScreenPatch fills them: waves and bots from the offline settings.
         /// </summary>
@@ -217,10 +230,13 @@ namespace SPSave.Game
         {
             try
             {
-                var menu = MenuOperationField?.GetValue(app) as MainMenuShowOperation
-                           ?? throw new InvalidOperationException("The main menu isn't ready.");
-                var raid = menu.raidSettings_0;
-                var offline = menu.raidSettings_1;
+                if (SavePatch.Failed.Count > 0)
+                {
+                    throw new InvalidOperationException("SPSave's patches didn't all apply (" + string.Join(", ", SavePatch.Failed) + "); the save is kept.");
+                }
+                var menu = app.MatchmakerOperation ?? throw new InvalidOperationException("The main menu isn't ready.");
+                var raid = menu._raidSettings;
+                var offline = menu._offlineRaidSettings;
                 raid.SelectedLocation = Location(app.Session, manifest.Map)
                                         ?? throw new InvalidOperationException($"Map {manifest.Map} isn't in the server's location list.");
                 raid.Side = ESideType.Pmc;
@@ -231,7 +247,7 @@ namespace SPSave.Game
                 }
                 if (offline != null)
                 {
-                    // method_27 ends a local raid's settings with raidSettings_0.Apply(raidSettings_1), which copies
+                    // Ready ends a local raid's settings with _raidSettings.Apply(_offlineRaidSettings), which copies
                     // the side, raid mode, bots, waves and the rest from these offline settings (0.7.0 test: their
                     // mode was still Online, so the game went to network matching). It sets the location and time
                     // on them itself.
@@ -245,29 +261,46 @@ namespace SPSave.Game
                 ResumeSession.Requested = outcome;
                 Plugin.Log.LogInfo($"Starting the saved raid on {manifest.Map} ({(outcome == null ? "resume" : "leave: " + outcome)}): " +
                                    $"mode {raid.RaidMode}/{offline?.RaidMode}, side {raid.Side}, time {raid.SelectedDateTime}.");
-                System.Threading.Tasks.Task ready;
                 ReadyChecks.Skip = true;
-                try
-                {
-                    ready = menu.method_27();
-                }
-                finally
-                {
-                    ReadyChecks.Skip = false;
-                }
-                ready.ContinueWith(task =>
-                {
-                    // method_27 swallows its own errors and refusals; each one ends in method_28, which clears _isInited.
-                    if (task.IsFaulted || !menu._isInited)
-                    {
-                        StartFailed(controller, task.IsFaulted ? (object)task.Exception : "the game's Ready handler refused it.");
-                    }
-                }, System.Threading.Tasks.TaskScheduler.FromCurrentSynchronizationContext());
+                WatchReady(menu.Ready(invokeMatching: true).AsManaged(), controller);
             }
             catch (Exception e)
             {
+                ReadyChecks.Skip = false;
                 StartFailed(controller, e);
             }
+        }
+
+        /// <summary>
+        /// Ready answers false when it refuses (it shows its own message). Once LocalGameMatching has begun the resume
+        /// (ResumeSession.Phase), the raid is loading and any later trouble is the game's to handle.
+        /// </summary>
+        private static async void WatchReady(System.Threading.Tasks.Task<bool> ready, ReconnectionScreen.ReconnectionScreenController controller)
+        {
+            object refused = null;
+            try
+            {
+                if (!await ready.ConfigureAwait(false))
+                {
+                    refused = "the game's Ready handler refused it.";
+                }
+            }
+            catch (Exception e)
+            {
+                refused = e;
+            }
+            MainThread.Post(() =>
+            {
+                ReadyChecks.Skip = false;
+                if (refused != null && ResumeSession.Phase == ResumePhase.None)
+                {
+                    StartFailed(controller, refused);
+                }
+                else if (refused != null)
+                {
+                    Plugin.Log.LogWarning("The Ready handler ended after the raid began loading: " + refused);
+                }
+            });
         }
 
         private static void StartFailed(ReconnectionScreen.ReconnectionScreenController controller, object why)
@@ -280,38 +313,60 @@ namespace SPSave.Game
 
         private static LocationSettings.Location Location(IEftSession session, string map)
         {
-            return session?.LocationSettings?.locations?.Values
-                .FirstOrDefault(l => string.Equals(l.Id, map, StringComparison.OrdinalIgnoreCase));
+            var locations = session?.LocationSettings?.locations;
+            return locations == null ? null : locations.ToManagedDictionary().Values
+                .FirstOrDefault(l => l != null && string.Equals(l.Id, map, StringComparison.OrdinalIgnoreCase));
         }
     }
 
-    /// <summary>Opens the main menu in EFT's reconnect mode while a save waits (SavedRaidMenu).</summary>
-    internal sealed class MainMenuPatch : ModulePatch
+    /// <summary>
+    /// Opens the main menu in EFT's reconnect mode while a save waits (SavedRaidMenu). MainMenuShowOperation.ShowMenuScreen
+    /// is where every way back to the main menu ends up on 1.3.5; the live game's reconnect start shows the same screen
+    /// instead of calling it (TarkovApplication.AppLoadReconnectScenario).
+    /// </summary>
+    internal sealed class MainMenuPatch : SavePatch
     {
-        protected override MethodBase GetTargetMethod() => AccessTools.Method(typeof(TarkovApplication), nameof(TarkovApplication.MainMenu));
+        protected override MethodBase GetTargetMethod() =>
+            AccessTools.DeclaredMethod(typeof(MainMenuShowOperation), nameof(MainMenuShowOperation.ShowMenuScreen));
 
         [PatchPrefix]
-        private static void Prefix(TarkovApplication __instance, ref Action reconnectAction)
+        private static bool Prefix(MainMenuShowOperation __instance, ref Il2CppSystem.Threading.Tasks.Task<bool> __result)
         {
-            if (reconnectAction != null)
-            {
-                return;
-            }
             try
             {
-                var manifest = SavedRaidMenu.WaitingSave(__instance.Session?.Profile);
-                if (manifest == null)
+                var manifest = SavedRaidMenu.WaitingSave(__instance._session?.Profile);
+                if (manifest == null || !TarkovApplication.Exist(out var app))
                 {
-                    return;
+                    return true;
                 }
-                var app = __instance;
-                reconnectAction = () => SavedRaidMenu.ShowReconnectScreen(app, manifest);
-                PitFireTeamCompat.ReconnectMenuSeen = true;
+                var controller = new MenuScreen.MainMenuReconnectScreenController();
+                controller.OnMenuItemSelected += (item, _) =>
+                {
+                    try
+                    {
+                        if (item == EMenuType.Reconnect)
+                        {
+                            SavedRaidMenu.ShowReconnectScreen(app, manifest);
+                        }
+                        else if (item == EMenuType.Exit)
+                        {
+                            app.ExitApplicationWithConfirm();
+                        }
+                    }
+                    catch (Exception e)
+                    {
+                        Plugin.Log.LogError($"The saved raid's menu button {item} failed: {e}");
+                    }
+                };
+                controller.ShowScreen(EScreenState.Root);
+                __result = Il2CppSystem.Threading.Tasks.Task.FromResult(true);
                 Plugin.Log.LogInfo($"A saved raid on {manifest.Map} is waiting: main menu in reconnect mode{(manifest.ResolveAs != null ? " (saved in combat: Leave only)" : "")}.");
+                return false;
             }
             catch (Exception e)
             {
                 Plugin.Log.LogError("Checking for a saved raid at the main menu failed: " + e);
+                return true;
             }
         }
     }

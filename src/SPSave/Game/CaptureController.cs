@@ -7,6 +7,7 @@ using EFT;
 using EFT.Communications;
 using EFT.UI;
 using SPSave.Core;
+using SPTushonka.Reflection.Il2Cpp;
 using UnityEngine;
 
 namespace SPSave.Game
@@ -24,7 +25,7 @@ namespace SPSave.Game
     /// the game normally (Alt-F4, closing the window) discards it and unlocks (OnQuitting), so only a crash or a
     /// killed process leaves it. Known hole, accepted: killing the game in Task Manager looks like a crash.
     /// </summary>
-    internal sealed class CaptureController : MonoBehaviour
+    public sealed class CaptureController : MonoBehaviour
     {
         /// <summary>Set once a save is confirmed and the game is closing; RaidEndPatch must not discard that save.</summary>
         internal static bool Quitting;
@@ -60,6 +61,11 @@ namespace SPSave.Game
 
         private bool _busy;
 
+        /// <summary>The delegate given to Application.quitting, kept so the same one is taken off.</summary>
+        private Il2CppSystem.Action _onQuitting;
+
+        public CaptureController(IntPtr ptr) : base(ptr) { }
+
         /// <summary>This raid has an autosave on disk (and a lock): a normal quit must discard both.</summary>
         private string _autosavePath;
 
@@ -68,17 +74,28 @@ namespace SPSave.Game
 
         internal static void Attach(GameWorld world)
         {
+            SavedRaidMenu.Forget();
             if (world.GetComponent<CaptureController>() == null)
             {
                 Current = world.gameObject.AddComponent<CaptureController>();
-                PitFireTeamCompat.Prepare();
             }
         }
 
-        private void Start()
+        /// <summary>Hot reload: takes the raid's controller off, as a raid end does.</summary>
+        internal static void Remove()
         {
-            Application.quitting += OnQuitting;
-            StartCoroutine(AutoSaveLoop());
+            CancelAutosave("SPSave is unloading");
+            if (Current != null)
+            {
+                Destroy(Current);
+            }
+        }
+
+        public void Start()
+        {
+            _onQuitting = (Action)OnQuitting;
+            Application.add_quitting(_onQuitting);
+            StartCoroutine(AutoSaveLoop().ToIl2Cpp());
         }
 
         /// <summary>
@@ -102,7 +119,7 @@ namespace SPSave.Game
                 var dueIn = last + minutes * 60f - Time.realtimeSinceStartup;
                 if (dueIn > 0f)
                 {
-                    yield return new WaitForSecondsRealtime(Mathf.Min(dueIn, IdleCheckSeconds));
+                    yield return new WaitForSecondsRealtime(Math.Min(dueIn, IdleCheckSeconds));
                     continue;
                 }
                 last = Time.realtimeSinceStartup;
@@ -112,7 +129,7 @@ namespace SPSave.Game
 
         private void StartAutoSave()
         {
-            if (_busy || _autosaving || Quitting || ScavRaid)
+            if (_busy || _autosaving || Quitting || ScavRaid || SavePatch.Failed.Count > 0)
             {
                 return;
             }
@@ -126,7 +143,7 @@ namespace SPSave.Game
             {
                 return;
             }
-            StartCoroutine(AutoSaveRun());
+            StartCoroutine(AutoSaveRun().ToIl2Cpp());
         }
 
         // ---- Autosave without the freeze (1.1.0) ----
@@ -234,7 +251,6 @@ namespace SPSave.Game
                 var loot = job.Parsed.Loot;
                 if (loot != null)
                 {
-                    var serializer = RoundTrip.LootSerializer();
                     var next = 0;
                     while (next < loot.Count)
                     {
@@ -243,7 +259,7 @@ namespace SPSave.Game
                         {
                             while (next < loot.Count && slice.Elapsed.TotalMilliseconds < SliceBudgetMs)
                             {
-                                RoundTrip.ReadLootEntry(loot[next++], serializer, ids, ref corpses);
+                                RoundTrip.ReadLootEntry(loot[next++], ids, ref corpses);
                             }
                         }
                         catch (Exception e)
@@ -380,6 +396,8 @@ namespace SPSave.Game
         /// </summary>
         private static void Work(AutosaveJob job)
         {
+            // The game's JSON and profile classes are IL2CPP: the runtime has to know this thread.
+            using var attached = MainThread.AttachToIl2Cpp();
             var watch = Stopwatch.StartNew();
             RaidCapture.Serialize(job.Snapshot);
             if (job.Cancelled)
@@ -472,9 +490,9 @@ namespace SPSave.Game
             SaveAndQuit(combatConfirmed: false);
         }
 
-        private void OnDestroy()
+        public void OnDestroy()
         {
-            Application.quitting -= OnQuitting;
+            Application.remove_quitting(_onQuitting);
             // The raid is over (RaidEndPatch already stopped a running autosave); a coroutine stops with this object.
             CancelAutosave("the raid is over");
             if (Current == this)
@@ -493,6 +511,11 @@ namespace SPSave.Game
             if (ScavRaid)
             {
                 NotificationManager.DisplayWarningNotification("SPSave: only PMC raids can be saved.");
+                return;
+            }
+            if (SavePatch.Failed.Count > 0)
+            {
+                NotificationManager.DisplayWarningNotification("SPSave: it didn't load properly, so this raid can't be saved. See the BepInEx log.");
                 return;
             }
             if (ResumeSession.Phase == ResumePhase.Finishing)
@@ -518,7 +541,7 @@ namespace SPSave.Game
             Quitting = true;
             _busy = true;
             NotificationManager.DisplayMessageNotification("SPSave: raid saved. Closing the game...");
-            StartCoroutine(QuitSoon());
+            StartCoroutine(QuitSoon().ToIl2Cpp());
         }
 
         /// <summary>
@@ -536,7 +559,7 @@ namespace SPSave.Game
                 // while answering saves normally.
                 var result = RaidCapture.Run(Plugin.CombatWindowSeconds.Value);
                 var report = result.Report;
-               if (report.InCombat && !combatConfirmed)
+                if (report.InCombat && !combatConfirmed)
                 {
                     Plugin.Log.LogInfo("Save in combat, asking first: " + report.CombatDetail);
                     // forceShow: in a raid (InGameStatus.InRaid) ItemUiContext.method_1 skips the window and runs the
@@ -629,9 +652,9 @@ namespace SPSave.Game
                 {
                     continue;
                 }
-                var manifest = Newtonsoft.Json.JsonConvert.DeserializeObject<Manifest>(System.Text.Encoding.UTF8.GetString(result.Sections[i].Value));
+                var manifest = SaveJson.Read<Manifest>(result.Sections[i].Value);
                 edit(manifest);
-                var bytes = System.Text.Encoding.UTF8.GetBytes(Newtonsoft.Json.JsonConvert.SerializeObject(manifest, Newtonsoft.Json.Formatting.Indented));
+                var bytes = SaveJson.Write(manifest);
                 result.Sections[i] = new System.Collections.Generic.KeyValuePair<string, byte[]>(RaidCapture.ManifestSection, bytes);
                 return;
             }
@@ -644,7 +667,7 @@ namespace SPSave.Game
             {
                 if (section.Key == RaidCapture.ManifestSection)
                 {
-                    return Newtonsoft.Json.JsonConvert.DeserializeObject<Manifest>(System.Text.Encoding.UTF8.GetString(section.Value));
+                    return SaveJson.Read<Manifest>(section.Value);
                 }
             }
             return null;

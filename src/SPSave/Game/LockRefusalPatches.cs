@@ -1,10 +1,10 @@
 using System;
 using System.Reflection;
-using System.Threading.Tasks;
+using Il2CppSystem.Threading.Tasks;
 using EFT;
 using EFT.Communications;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 
 namespace SPSave.Game
 {
@@ -16,10 +16,10 @@ namespace SPSave.Game
     /// (Forge report, 1.1.0). The move waits for the first menu after the raid ends, which runs it as usual.
     /// One /spsave/status call per menu load.
     /// </summary>
-    internal sealed class BrokenItemsMovePatch : ModulePatch
+    internal sealed class BrokenItemsMovePatch : SavePatch
     {
         protected override MethodBase GetTargetMethod() =>
-            AccessTools.Method(typeof(MainMenuShowOperation), nameof(MainMenuShowOperation.MoveBrokenItemsToSortingTable));
+            AccessTools.DeclaredMethod(typeof(MainMenuShowOperation), nameof(MainMenuShowOperation.MoveBrokenItemsToSortingTable));
 
         [PatchPrefix]
         private static bool Prefix(ref Task __result)
@@ -50,7 +50,7 @@ namespace SPSave.Game
     /// /client/repeatalbeQuests/activityPeriods. A notification says why instead; the server's profile is unchanged,
     /// the resume uses the saved profile, and the first menu after the raid sends it again, unlocked.
     /// </summary>
-    internal sealed class LockRefusalErrorPatch : ModulePatch
+    internal sealed class LockRefusalErrorPatch : SavePatch
     {
         /// <summary>Starts every refusal message of the SPSave server mod (Patches.cs, Refusal.Message).</summary>
         private const string RefusalPrefix = "SPSave:";
@@ -60,7 +60,7 @@ namespace SPSave.Game
             "SPSave: a change to your profile (such as an expired quest) waits until your saved raid is resumed or abandoned.";
 
         protected override MethodBase GetTargetMethod() =>
-            AccessTools.Method(typeof(MainMenuShowOperation), nameof(MainMenuShowOperation.InventoryErrorHandler), new[] { typeof(int), typeof(string) });
+            AccessTools.DeclaredMethod(typeof(MainMenuShowOperation), nameof(MainMenuShowOperation.InventoryErrorHandler), new[] { typeof(int), typeof(string) });
 
         [PatchPrefix]
         private static bool Prefix(int errorCode, string error)
