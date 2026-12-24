@@ -9,6 +9,12 @@ names); never call anything release-ready before his in-game checks.
 This branch is for SPT 5.0 only (EFT 1.3.5, IL2CPP, BepInEx 6, .NET 10); 4.1 stays on `main`. Everything below this
 section was written for 4.1: behaviour and rules still hold, member names and "passed in game" do not.
 
+- **LEAVING OFF, TABLED 2026-12-24 (Joel):** 5.0 work waits until SAIN and the other mods SPSave supports (ABPS, Pit
+  FireTeam, Raid Review, BossNotifier) are out for 5.0. No Forge upload or 5.0 Forge description until then. To pick up:
+  1. Check which of them have 5.0 versions, and add each one's support back against its real 5.0 DLL (the files are kept
+     but not compiled, see "Left out" below); 4.1 member names can't be trusted.
+  2. Do the "Still to check in game" list, gear loss on LEAVE and Killed first: keeping gear would make LEAVE a free exit.
+  3. Release that as the next 5.0 version, with the README and notes' "isn't in this version" lines updated.
 - **Released 2026-12-24:** GitHub `v2.0.0` from `spt-5.0`, not Latest (notes docs/RELEASE-NOTES-2.0.0.md); Forge upload is
   Joel's. Installed in `H:\5PT` = release.
 - **Passed in game 2026-12-24 (Factory):** save, RECONNECT, second save of a resumed raid, extract (Survived, kills and XP
