@@ -9,9 +9,18 @@ names); never call anything release-ready before his in-game checks.
 This branch is for SPT 5.0 only (EFT 1.3.5, IL2CPP, BepInEx 6, .NET 10); 4.1 stays on `main`. Everything below this
 section was written for 4.1: behaviour and rules still hold, member names and "passed in game" do not.
 
-- **Leaving off (2026-12-22):** the whole port is written and pushed to GitHub branch `spt-5.0` (87967af). Never run in
-  game, no release. **Not installed: Joel wants it kept out of `H:\5PT` until he says so.** `dist\` (not in git) has the
-  test zip. Next: when Joel says so, install it with the game and server closed, then the first in-game checks below.
+- **Released 2026-12-24:** GitHub `v2.0.0` from `spt-5.0`, not Latest (notes docs/RELEASE-NOTES-2.0.0.md); Forge upload is
+  Joel's. Installed in `H:\5PT` = release.
+- **Passed in game 2026-12-24 (Factory):** save, RECONNECT, second save of a resumed raid, extract (Survived, kills and XP
+  counted once), LEAVE = MIA, combat save = Killed. Logs and saves: `H:\SPTMods\_spt5\_backups\SPSave-test-20261224`.
+- **Still to check in game:** gear lost on LEAVE and Killed (tested with no gear on), one-raid quest counters, Labs keycard,
+  autosave, other maps, CLASSIFIED/ACCESS GRANTED covering a RECONNECT and LEAVE load.
+- Two bugs that testing found, both from 1.3.5 changes the port missed:
+  1. `Store(null)` picked the new `Store(TransitGlobalSettings, HealthInfo)`, which throws, so no health was saved. Now
+     `Store()`, and a save without health is refused.
+  2. `LocalTransitController`'s constructor always adds the player a `summonedTransits` entry with count 0;
+     `ContinuedSession.Begin` left any entry alone, so each resume wiped XP, kills and one-raid counters. Now it swaps that
+     entry out and back, and logs an error if the numbers change.
 - Checked offline: 51/51 tests, SPT's IL2CPP analyzer, jitcheck, icallcheck, and all 27 patch targets and arguments
   against the interop assemblies, none inlined or sharing a native body. Not covered: whether each step works in a raid.
 - Rerun those checks after any client change: `dotnet run -c Release --project tests\SPSave.Tests`, then `verify.sh` and
@@ -35,9 +44,6 @@ section was written for 4.1: behaviour and rules still hold, member names and "p
   - Corpses carry no zombie flag; the game passes false for every death, and so does the save.
   - Server: `InraidCallbacks.SaveProgress` is gone, so no scav-save lock. New locks on the story quest and ending routes
     (`/client/quest/complete`, `/client/quest/fail`, `/client/ending/obtain`).
-- **First in-game checks:** the log line `SPSave 2.0.0 loaded.` (no "patch(es) failed"); SAVE & QUIT looks stock; save on
-  Factory, relaunch, RECONNECT: gear, position, health, clock, loot, doors, weather, bots, found-in-raid; second save of
-  that raid; LEAVE = MIA; combat save = Killed; extract ends normally with XP kept; Labs keeps a second keycard; autosave.
 
 ## State of 4.1 (2026-11-30)
 

@@ -282,10 +282,12 @@ namespace SPSave.Game
         internal static ProfileDescriptor Describe(Player player)
         {
             var descriptor = new ProfileDescriptor(player.Profile, FullySearchedSearchController.Instance.Cast<ISearchController>());
-            var health = player.ActiveHealthController;
-            if (health != null)
+            // Store() and not Store(null): 1.3.5 added Store(TransitGlobalSettings, HealthInfo), which null picks and which
+            // then fails inside the game; a patched method logs that and returns null (first 5.0 raid, 2026-12-24).
+            descriptor.Health = player.ActiveHealthController?.Store();
+            if (descriptor.Health?.BodyParts == null)
             {
-                descriptor.Health = health.Store(null);
+                throw new InvalidOperationException($"no health read for {player.ProfileId}");
             }
             return descriptor;
         }

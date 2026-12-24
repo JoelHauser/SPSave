@@ -43,9 +43,14 @@ namespace SPSave.Game
                 profiles++;
                 try
                 {
-                    if (ProfileCodec.Read(section.Key, section.Value) == null)
+                    var descriptor = ProfileCodec.Read(section.Key, section.Value);
+                    if (descriptor == null)
                     {
                         problems.Add($"{section.Key} reads back empty");
+                    }
+                    else if (descriptor.Health?.BodyParts == null)
+                    {
+                        problems.Add($"{section.Key} has no health");
                     }
                 }
                 catch (Exception e)
@@ -201,6 +206,10 @@ namespace SPSave.Game
                     if (descriptor == null)
                     {
                         problems.Add($"{section.Key} reads back empty");
+                    }
+                    else if (descriptor.Health?.BodyParts == null)
+                    {
+                        problems.Add($"{section.Key} has no health");
                     }
                     else if (section.Key == RaidCapture.PlayerJsonSection)
                     {

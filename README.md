@@ -3,14 +3,12 @@
 An SPT mod that lets you save a raid, close the game, and pick up the same raid later: your gear, the world and the
 bots come back where you left them.
 
-> **SPT 5.0 port, not released yet.** This branch builds as 2.0.0 for SPT 5.0 and hasn't been tested in game. For
-> SPT 4.1, use the [`main`](https://github.com/JoelHauser/SPSave/tree/main) branch and its releases. Support for SAIN,
-> ABPS, Pit FireTeam, Raid Review and BossNotifier isn't in this build yet, and 4.1 saves can't be resumed on 5.0.
+**Version 2.0.0** for **SPT 5.0**, solo PMC raids. Download it from
+[Releases](https://github.com/JoelHauser/SPSave/releases/tag/v2.0.0). For SPT 4.1, use
+[1.1.2](https://github.com/JoelHauser/SPSave/releases/tag/v1.1.2) and the
+[`main`](https://github.com/JoelHauser/SPSave/tree/main) branch. Raids saved on 4.1 can't be resumed on 5.0.
 
-The rest of this page describes the 4.1 release.
-
-**Version 1.1.0** for **SPT 4.1.6** (EFT 0.16.9.40743), solo PMC raids. Download it from
-[Releases](https://github.com/JoelHauser/SPSave/releases).
+Tested on Factory so far. Other maps, the Labs keycard and autosave haven't been tried on 5.0 yet.
 
 ## How it works
 
@@ -44,9 +42,8 @@ quests and stats once, across every session of the raid.
 
 ## Compatibility
 
-Works with SAIN (bots keep their personality), ABPS, ORBIT, Pit FireTeam (squadmates come back at their spots),
-BossNotifier, Raid Review (both halves are one recorded raid) and Actually Found In Raid (found-in-raid ammo stays
-found in raid). If your mods change between saving and resuming, you're told which ones before the raid loads. A save
+Support for SAIN, ABPS, Pit FireTeam, Raid Review and BossNotifier isn't in the 5.0 version yet.
+If your mods change between saving and resuming, you're told which ones before the raid loads. A save
 from another game version can only be abandoned.
 
 > **Don't remove or update mods while a save is waiting.** If the save holds items from a mod that's gone, the raid
